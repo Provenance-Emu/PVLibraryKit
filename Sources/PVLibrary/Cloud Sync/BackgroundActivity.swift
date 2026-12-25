@@ -58,10 +58,14 @@ public enum BackgroundActivity {
     /// `work` when iOS refuses the assertion or has already revoked it: the process
     /// is about to be suspended, and a Realm commit caught by that is a 0xDEAD10CC kill.
     public static func runSyncRequiringGrant<T>(_ reason: String, _ work: () throws -> T) throws -> T {
-        guard shared.begin(reason, waitForGrant: true) else {
+        try runSyncRequiringGrant(reason, assertion: shared, work)
+    }
+
+    static func runSyncRequiringGrant<T>(_ reason: String, assertion: SharedAssertion, _ work: () throws -> T) throws -> T {
+        guard assertion.begin(reason, waitForGrant: true) else {
             throw BackgroundActivityError.notGranted
         }
-        defer { shared.end() }
+        defer { assertion.end() }
         return try work()
     }
 

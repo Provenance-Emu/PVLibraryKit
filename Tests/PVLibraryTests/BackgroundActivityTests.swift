@@ -64,7 +64,21 @@ final class BackgroundActivityTests: XCTestCase {
     }
 
     func testRunSyncRequiringGrantRunsWhenGranted() throws {
-        XCTAssertEqual(try BackgroundActivity.runSyncRequiringGrant("test") { 5 }, 5)
+        let system = FakeActivitySystem(answer: .grant)
+        let assertion = SharedAssertion(request: system.request)
+        XCTAssertEqual(try BackgroundActivity.runSyncRequiringGrant("test", assertion: assertion) { 5 }, 5)
+        system.waitUntilReleased()
+        XCTAssertEqual(system.requestCount, 1)
+    }
+
+    func testRunSyncRequiringGrantRefusesWorkWithoutGrant() {
+        let system = FakeActivitySystem(answer: .refuse)
+        let assertion = SharedAssertion(request: system.request)
+        XCTAssertThrowsError(try BackgroundActivity.runSyncRequiringGrant("test", assertion: assertion) {
+            XCTFail("Work ran without a background grant")
+        }) { error in
+            XCTAssertEqual(error as? BackgroundActivityError, .notGranted)
+        }
     }
 
     // MARK: - SharedAssertion
