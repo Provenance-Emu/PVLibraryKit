@@ -343,13 +343,14 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
 
     /// Check if the app is currently in background
     private func isAppInBackground() async -> Bool {
+        #if os(macOS)
+        // Hiding a Mac app leaves its process running and able to sync.
+        return false
+        #else
         return await MainActor.run {
-            #if os(macOS)
-            CloudSyncApplication.shared.isHidden
-            #else
             UIApplication.shared.applicationState == .background
-            #endif
         }
+        #endif
     }
 
     /// Check if the device is currently charging
@@ -1655,7 +1656,6 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         // Switching focus to another window does not suspend a Mac app.
         #if os(macOS)
         let foreground = CloudSyncApplication.didUnhideNotification
-        let background = CloudSyncApplication.didHideNotification
         #else
         let foreground = UIApplication.willEnterForegroundNotification
         let background = UIApplication.didEnterBackgroundNotification
@@ -1664,12 +1664,15 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
             NotificationCenter.default.addObserver(forName: foreground, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
                 MainActor.assumeIsolated {
+                    #if !os(macOS)
                     self.resume(reason: .appBackgrounded)
+                    #endif
                     self.requestAutomaticSync(.foreground)
                 }
             }
         )
 
+        #if !os(macOS)
         notificationTokens.append(
             NotificationCenter.default.addObserver(forName: background, object: nil, queue: .main) { [weak self] _ in
                 // Stop sync before iOS suspends us: a Realm commit in flight at
@@ -1679,6 +1682,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
                 MainActor.assumeIsolated { self.pause(reason: .appBackgrounded) }
             }
         )
+        #endif
     }
 
     /// Set up RxRealm observer for new PVSaveState creation
