@@ -49,51 +49,44 @@ public final class PVImageFile: PVFile {
 //        }
     }
 
-    private func calculateSizeData() { // async {
-        guard let path = url?.path,
-              FileManager.default.fileExists(atPath: path)
-        else {
+    private func calculateSizeData() {
+        guard let path = url?.path, FileManager.default.fileExists(atPath: path) else {
             cgsize = .zero
             return
         }
-
-//        let size = await Task { () -> CGSize in
-            #if canImport(UIKit)
-            guard let image = UIImage(contentsOfFile: path) else {
-                ELOG("Failed to create UIImage from path <\(path)>")
-//                return .zero
-                cgsize = .zero
-                return
-            }
-            #else
-            let path = await url.path
-            guard let image = NSImage(contentsOfFile: path) else {
-                ELOG("Failed to create UIImage from path <\(path)>")
-                return .zero
-            }
-            #endif
-            let size = image.size
-//            return size
-//        }.value
-//#if !os(macOS)
-//        try? await Realm().write {
-            cgsize = size
-//        }
-//#endif
+        #if canImport(UIKit)
+        let image = UIImage(contentsOfFile: path)
+        #else
+        let image = NSImage(contentsOfFile: path)
+        #endif
+        guard let image else {
+            ELOG("Failed to load image from path <\(path)>")
+            cgsize = .zero
+            return
+        }
+        cgsize = image.size
     }
 
-#if !os(macOS)
     public private(set) var cgsize: CGSize {
         get {
-            return NSCoder.cgSize(for: _cgsize)
+            guard let stored = _cgsize else { return .zero }
+            #if os(macOS)
+            return NSSizeFromString(stored)
+            #else
+            return NSCoder.cgSize(for: stored)
+            #endif
         }
         set {
             width = Int(newValue.width)
             height = Int(newValue.height)
             layout = newValue.width > newValue.height ? "landscape" : "portrait"
-            ratio = Float(max(newValue.width, newValue.height) / min(newValue.width, newValue.height))
+            let shorterSide = min(newValue.width, newValue.height)
+            ratio = shorterSide > 0 ? Float(max(newValue.width, newValue.height) / shorterSide) : 0
+            #if os(macOS)
+            _cgsize = NSStringFromSize(newValue)
+            #else
             _cgsize = NSCoder.string(for: newValue)
+            #endif
         }
     }
-#endif
 }
