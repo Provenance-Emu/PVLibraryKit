@@ -29,6 +29,10 @@ public enum BackgroundActivity {
         onExpiration: @escaping @Sendable () -> Void = {},
         _ work: () async -> T
     ) async -> T {
+        #if os(macOS)
+        let activity = ProcessInfo.processInfo.beginActivity(options: .background, reason: reason)
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        #else
         let assertion = Assertion()
         ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
             if expired {
@@ -40,6 +44,7 @@ public enum BackgroundActivity {
             }
         }
         defer { assertion.release() }
+        #endif
         return await work()
     }
 
@@ -49,16 +54,26 @@ public enum BackgroundActivity {
     /// thread between them, not one each. The work always runs, with or without the
     /// grant; use `runSyncRequiringGrant` for work that can be put off.
     public static func runSync<T>(_ reason: String, _ work: () throws -> T) rethrows -> T {
+        #if os(macOS)
+        let activity = ProcessInfo.processInfo.beginActivity(options: .background, reason: reason)
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        return try work()
+        #else
         shared.begin(reason)
         defer { shared.end() }
         return try work()
+        #endif
     }
 
     /// Like `runSync`, but throws `BackgroundActivityError.notGranted` without running
     /// `work` when iOS refuses the assertion or has already revoked it: the process
     /// is about to be suspended, and a Realm commit caught by that is a 0xDEAD10CC kill.
     public static func runSyncRequiringGrant<T>(_ reason: String, _ work: () throws -> T) throws -> T {
-        try runSyncRequiringGrant(reason, assertion: shared, work)
+        #if os(macOS)
+        return try runSync(reason, work)
+        #else
+        return try runSyncRequiringGrant(reason, assertion: shared, work)
+        #endif
     }
 
     static func runSyncRequiringGrant<T>(_ reason: String, assertion: SharedAssertion, _ work: () throws -> T) throws -> T {
@@ -69,7 +84,11 @@ public enum BackgroundActivity {
         return try work()
     }
 
-    private static let shared = SharedAssertion()
+    #if !os(macOS)
+    private static let shared = SharedAssertion { reason, block in
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason, using: block)
+    }
+    #endif
 }
 
 public enum BackgroundActivityError: Error, Equatable {
@@ -97,9 +116,7 @@ final class SharedAssertion: @unchecked Sendable {
 
     init(
         grantTimeout: TimeInterval = SharedAssertion.defaultGrantTimeout,
-        request: @escaping Requester = { reason, block in
-            ProcessInfo.processInfo.performExpiringActivity(withReason: reason, using: block)
-        }
+        request: @escaping Requester
     ) {
         self.grantTimeout = grantTimeout
         self.request = request

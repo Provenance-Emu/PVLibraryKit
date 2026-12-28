@@ -344,7 +344,11 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
     /// Check if the app is currently in background
     private func isAppInBackground() async -> Bool {
         return await MainActor.run {
+            #if os(macOS)
+            CloudSyncApplication.shared.isHidden
+            #else
             UIApplication.shared.applicationState == .background
+            #endif
         }
     }
 
@@ -1648,9 +1652,16 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         NotificationCenter.default.addObserver(self, selector: #selector(handleGameWillBeDeleted(_:)), name: .PVGameWillBeDeleted, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleSaveStateWillBeDeleted(_:)), name: .PVSaveStateWillBeDeleted, object: nil)
 
-        // Add observer for app returning from background
+        // Switching focus to another window does not suspend a Mac app.
+        #if os(macOS)
+        let foreground = CloudSyncApplication.didUnhideNotification
+        let background = CloudSyncApplication.didHideNotification
+        #else
+        let foreground = UIApplication.willEnterForegroundNotification
+        let background = UIApplication.didEnterBackgroundNotification
+        #endif
         notificationTokens.append(
-            NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            NotificationCenter.default.addObserver(forName: foreground, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
                 MainActor.assumeIsolated {
                     self.resume(reason: .appBackgrounded)
@@ -1660,7 +1671,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         )
 
         notificationTokens.append(
-            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            NotificationCenter.default.addObserver(forName: background, object: nil, queue: .main) { [weak self] _ in
                 // Stop sync before iOS suspends us: a Realm commit in flight at
                 // suspension gets the app killed (0xDEAD10CC). Work already
                 // running holds a BackgroundActivity until it sees the cancel.
