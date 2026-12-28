@@ -11,7 +11,7 @@ import os
 import CloudKit
 import PVLogging
 import Combine
-import UIKit
+import UserNotifications
 import PVLibrary
 import PVPrimitives
 
@@ -150,7 +150,7 @@ public class CloudKitSubscriptionManager {
 
                 // Register for remote notifications on main thread
                 DispatchQueue.main.async {
-                    UIApplication.shared.registerForRemoteNotifications()
+                    CloudSyncApplication.shared.registerForRemoteNotifications()
                 }
             } else {
                 CloudSyncManager.syncLog.event(.start, item: "notification/authorization", status: .failed, detail: "Notification authorization denied")
@@ -691,7 +691,7 @@ public class CloudKitSubscriptionManager {
     private func registerForNotifications() {
         // Register for app becoming active notification
         let activeToken = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
+            forName: CloudSyncApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in

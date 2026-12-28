@@ -9,9 +9,22 @@
 import Foundation
 import CloudKit
 import UserNotifications
-import UIKit
 import PVLogging
 import Combine
+
+#if canImport(UIKit)
+import UIKit
+typealias CloudSyncApplication = UIApplication
+public typealias CloudSyncFetchResult = UIBackgroundFetchResult
+#else
+import AppKit
+typealias CloudSyncApplication = NSApplication
+
+/// Result of processing a CloudKit push on macOS.
+public enum CloudSyncFetchResult: Sendable {
+    case newData, noData, failed
+}
+#endif
 
 /// Manager for handling CloudKit push notifications and background sync
 public class CloudKitNotificationManager {
@@ -77,7 +90,7 @@ public class CloudKitNotificationManager {
 
                 // Register for remote notifications on the main thread
                 DispatchQueue.main.async {
-                    UIApplication.shared.registerForRemoteNotifications()
+                    CloudSyncApplication.shared.registerForRemoteNotifications()
                 }
             } else if let error = error {
                 CloudSyncManager.syncLog.event(.error, item: "notifications/authorization", status: .failed, detail: "Failed to request notification authorization: \(error.localizedDescription)")
@@ -110,7 +123,7 @@ public class CloudKitNotificationManager {
     /// - Parameter userInfo: The notification payload
     /// - Returns: Background fetch result
     @discardableResult
-    public func processNotification(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+    public func processNotification(_ userInfo: [AnyHashable: Any]) async -> CloudSyncFetchResult {
         guard container != nil else { return .noData }
         let syncLog = CloudSyncManager.syncLog
         // Check if this is a CloudKit notification
@@ -192,9 +205,11 @@ public class CloudKitNotificationManager {
 
     /// Check if background refresh is enabled
     private func checkBackgroundRefreshStatus() {
+        #if canImport(UIKit)
         let status = UIApplication.shared.backgroundRefreshStatus
         isBackgroundRefreshEnabled = status == .available
         DLOG("Background refresh status: \(status.rawValue)")
+        #endif
     }
 
     /// Setup a subscription for a specific record type
@@ -236,7 +251,7 @@ public class CloudKitNotificationManager {
     /// Process a query notification
     /// - Parameter notification: The query notification
     /// - Returns: Background fetch result
-    private func processQueryNotification(_ notification: CKQueryNotification) async throws -> UIBackgroundFetchResult {
+    private func processQueryNotification(_ notification: CKQueryNotification) async throws -> CloudSyncFetchResult {
         let syncLog = CloudSyncManager.syncLog
         guard let recordID = notification.recordID else {
             syncLog.event(.query, item: "notifications/query", status: .skipped, detail: "Query notification received without a recordID. SubscriptionID: \(notification.subscriptionID ?? "nil")")
@@ -302,7 +317,7 @@ public class CloudKitNotificationManager {
     /// Process a record zone notification
     /// - Parameter notification: The record zone notification
     /// - Returns: Background fetch result
-    private func processZoneNotification(_ notification: CKRecordZoneNotification) async throws -> UIBackgroundFetchResult {
+    private func processZoneNotification(_ notification: CKRecordZoneNotification) async throws -> CloudSyncFetchResult {
         DLOG("Processing record zone notification for zone ID: \(notification.recordZoneID?.zoneName ?? "unknown")")
 
         // Get the zone ID
@@ -328,7 +343,7 @@ public class CloudKitNotificationManager {
     /// Process a database notification
     /// - Parameter notification: The database notification
     /// - Returns: Background fetch result
-    private func processDatabaseNotification(_ notification: CKNotification) async throws -> UIBackgroundFetchResult {
+    private func processDatabaseNotification(_ notification: CKNotification) async throws -> CloudSyncFetchResult {
         DLOG("Processing database notification")
 
         // Sync all data
@@ -337,7 +352,7 @@ public class CloudKitNotificationManager {
 
     /// Sync all data from CloudKit
     /// - Returns: Background fetch result
-    private func syncAllData() async throws -> UIBackgroundFetchResult {
+    private func syncAllData() async throws -> CloudSyncFetchResult {
         DLOG("Syncing all data from CloudKit")
         let syncLog = CloudSyncManager.syncLog
 

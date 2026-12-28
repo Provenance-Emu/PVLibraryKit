@@ -590,7 +590,9 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     }
                     record[CloudKitSchema.SaveStateFields.lastUploadedDate] = saveState.date
                     record[CloudKitSchema.SaveStateFields.fileSize] = self.getFileSize(from: localURL)
+                    #if canImport(UIKit)
                     record[CloudKitSchema.SaveStateFields.lastModifiedDevice] = UIDevice.current.identifierForVendor?.uuidString
+                    #endif
 
                     // Create asset from save state file
                     let asset = CKAsset(fileURL: localURL)

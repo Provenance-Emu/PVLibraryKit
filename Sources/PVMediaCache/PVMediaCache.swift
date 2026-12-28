@@ -37,12 +37,10 @@ extension NSImage {
         return nil
     }
 
-    func jpegData(compressionQuality: Double) -> Data {
-            let cgImage = self.cgImage(forProposedRect: nil, context: nil, hints: nil)!
-            let bitmapRep = NSBitmapImageRep(cgImage: cgImage)
-            let jpegData = bitmapRep.representation(using: NSBitmapImageRep.FileType.jpeg, properties: [:])!
-            return jpegData
-        }
+    package func jpegData(compressionQuality: CGFloat) -> Data? {
+        guard let image = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: compressionQuality])
+    }
 }
 
 #endif
@@ -305,8 +303,8 @@ public final class PVMediaCache: NSObject, Sendable {
             throw MediaCacheError.keyWasEmpty
         }
 
-        if let newImage = image.scaled(withMaxResolution: Int(PVThumbnailMaxResolution)) {
-            let imageData = newImage.jpegData(compressionQuality: 0.95)
+        if let newImage = image.scaled(withMaxResolution: Int(PVThumbnailMaxResolution)),
+           let imageData = newImage.jpegData(compressionQuality: 0.95) {
             return try writeData(toDisk: imageData, withKey: key)
         } else {
             throw MediaCacheError.failedToScaleImage
