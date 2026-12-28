@@ -387,9 +387,6 @@ public final class PVMediaCache: NSObject, Sendable {
     }
 
     /// Decode a cached file, downsampling when a target is supplied.
-    ///
-    /// Declared outside the `#if os(macOS)` fence below because the legacy
-    /// completion-handler overload at the bottom of this file is also outside it.
     static func decodeImage(atPath path: String, target: ArtworkDownsampleTarget?) -> UIImage? {
         guard let target else {
             return UIImage(contentsOfFile: path)
@@ -397,40 +394,6 @@ public final class PVMediaCache: NSObject, Sendable {
         return ArtworkDownsampler.image(atPath: path, target: target)
     }
 
-    #if os(macOS)
-    @discardableResult
-    public func image(forKey key: String, completion: ((_ key: String, _ image: NSImage?) -> Void)? = nil) -> BlockOperation? {
-        if key.isEmpty {
-            completion?(key, nil)
-            return nil
-        }
-
-        let operation = BlockOperation(block: { () -> Void in
-            let cacheDir = PVMediaCache.cachePath
-            let keyHash = key.md5Hash
-
-            let cachePath = cacheDir.appendingPathComponent(keyHash, isDirectory: false).path
-
-            var image: NSImage?
-            image = PVMediaCache.memCache.object(forKey: keyHash as NSString)
-
-            if image == nil, FileManager.default.fileExists(atPath: cachePath) {
-                image = NSImage(contentsOfFile: cachePath)
-
-                if let image = image {
-                    PVMediaCache.memCache.setObject(image, forKey: keyHash as NSString)
-                }
-            }
-
-            DispatchQueue.main.async(execute: { () -> Void in
-                completion?(key, image)
-            })
-        })
-
-        operationQueue.addOperation(operation)
-        return operation
-    }
-    #else
     public typealias ImageFetchCompletion = @Sendable (_ key: String, _ image: UIImage?) -> Void
 
     /// Synchronous, memory-only lookup. Never touches disk or decodes, so it is safe to call from a
@@ -689,7 +652,6 @@ public final class PVMediaCache: NSObject, Sendable {
             trimDiskCache()
         }
     }
-    #endif
 
     /// Invalidate the cache for a specific URL
     /// - Parameter url: The URL to invalidate in the cache
@@ -723,6 +685,7 @@ public final class PVMediaCache: NSObject, Sendable {
         }
     }
 
+    #if canImport(UIKit)
     /// Write an image to disk with optimized compression
     private func writeImage(toDisk image: UIImage, withKey key: String) -> Bool {
         guard !key.isEmpty else {
@@ -794,10 +757,13 @@ public final class PVMediaCache: NSObject, Sendable {
         }
     }
 
+    #endif
+
     // MARK: - Background Cache Maintenance
 
     /// Setup background maintenance tasks
     public func setupBackgroundMaintenance() {
+        #if canImport(UIKit)
         /// Register for memory warning notifications
         NotificationCenter.default.addObserver(
             self,
@@ -805,6 +771,8 @@ public final class PVMediaCache: NSObject, Sendable {
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil
         )
+
+        #endif
 
         /// Schedule periodic cache maintenance
         scheduleCacheMaintenance()
