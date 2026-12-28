@@ -239,7 +239,7 @@ public extension PVGame {
         activity.requiredUserInfoKeys = ["md5"]
         activity.isEligibleForSearch = true
         activity.isEligibleForHandoff = true
-        #if !os(tvOS)
+        #if !os(tvOS) && !os(macOS)
         activity.isEligibleForPrediction = true
         #endif
 
