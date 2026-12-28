@@ -388,10 +388,16 @@ public final class PVMediaCache: NSObject, Sendable {
 
     /// Decode a cached file, downsampling when a target is supplied.
     static func decodeImage(atPath path: String, target: ArtworkDownsampleTarget?) -> UIImage? {
-        guard let target else {
-            return UIImage(contentsOfFile: path)
+        let image: UIImage?
+        if let target {
+            image = ArtworkDownsampler.image(atPath: path, target: target)
+        } else {
+            image = UIImage(contentsOfFile: path)
         }
-        return ArtworkDownsampler.image(atPath: path, target: target)
+        guard let image else { return nil }
+        // All disk readers, including preload and completion handlers, participate in LRU trimming.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path)
+        return image
     }
 
     public typealias ImageFetchCompletion = @Sendable (_ key: String, _ image: UIImage?) -> Void
@@ -575,9 +581,6 @@ public final class PVMediaCache: NSObject, Sendable {
         await MainActor.run {
             storeInMemoryCache(image: image, forKey: keyHash, target: target)
         }
-
-        // Update file modification date to track LRU on disk
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cachePath)
 
         return image
     }
