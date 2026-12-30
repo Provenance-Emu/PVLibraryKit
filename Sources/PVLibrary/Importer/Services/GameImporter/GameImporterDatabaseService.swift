@@ -103,13 +103,12 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         }
         #endif
 
-        let filename = queueItem.url.lastPathComponent
         // A multi-file set in a folder of its own is keyed by that folder too, so a second set
         // with the same index name (disc.gdi) never matches the first one's record.
         let setLocation = Self.setFolderLocation(of: destUrl, system: targetSystem)
-        let pathSource = setLocation == nil ? queueItem.url : destUrl
-        let partialPath = setLocation?.romPath ?? (targetSystem.rawValue as NSString).appendingPathComponent(filename)
-        let similarName = RomDatabase.altName(pathSource, systemIdentifier: targetSystem)
+        // The staging URL can already be gone. The move may also have renamed a colliding ROM.
+        let partialPath = RomDatabase.romPath(for: destUrl, systemIdentifier: targetSystem.rawValue)
+        let similarName = RomDatabase.altName(destUrl, systemIdentifier: targetSystem)
 
         DLOG("Checking game cache for partialPath: \(partialPath) or similarName: \(similarName)")
         let gamesCache = RomDatabase.gamesCache
@@ -117,7 +116,11 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // Check if the file is already in the correct location and has a database entry
         let isInCorrectLocation = destUrl.path == queueItem.url.path
 
-        if let existingGame = gamesCache[partialPath] ?? gamesCache[similarName],
+        // A collision suffix only guarantees an unused file name. A missing ROM can
+        // still own that name in Realm. Resolve moved collisions and server copies by content.
+        if !queueItem.requiresContentBasedDuplicateCheck,
+           destUrl.lastPathComponent == queueItem.url.lastPathComponent,
+           let existingGame = gamesCache[partialPath] ?? gamesCache[similarName],
            targetSystem.rawValue == existingGame.systemIdentifier {
             DLOG("Found existing game in cache: \(existingGame.title)")
 
@@ -130,13 +133,13 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
 
             // Otherwise, just update the relative path
             DLOG("Updating relative path for existing game")
-            await saveRelativePath(existingGame, partialPath: partialPath, file: pathSource)
+            await saveRelativePath(existingGame, partialPath: partialPath, file: destUrl)
             return
         } else {
             // Check if this is a duplicate by MD5 hash (async to avoid blocking). A cue/gdi/m3u
             // is identified by its data track, and also by its index MD5 for games imported
             // before that rule (`MultiFileSetIdentity`).
-            if let identity = await incomingIdentity(of: queueItem, at: destUrl),
+            if let identity = await incomingIdentity(of: queueItem, at: destUrl, system: targetSystem),
                let found = await existingGame(matching: identity, system: targetSystem) {
                 let existingGameWithSameMD5 = found.game
                 if found.match == .legacyIndex,
@@ -147,16 +150,15 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                 } else {
                     // The same game, or one that can't be told apart. Never point a game whose
                     // files are still in place at another copy's set folder.
-                    if setLocation != nil,
-                       let existingURL = existingGameWithSameMD5.file?.url,
+                    if let existingURL = existingGameWithSameMD5.file?.url,
                        existingURL.standardizedFileURL != destUrl.standardizedFileURL,
                        FileManager.default.fileExists(atPath: existingURL.path) {
                         WLOG("[IMPORT] \(partialPath) is the same game as \(existingGameWithSameMD5.romPath) "
-                             + "(\(existingGameWithSameMD5.title)); leaving that game as it is and not importing this set")
+                             + "(\(existingGameWithSameMD5.title)); leaving that game as it is and keeping its existing file")
                         return
                     }
                     ILOG("Found existing game with same MD5 hash: \(existingGameWithSameMD5.title), updating relative path")
-                    await saveRelativePath(existingGameWithSameMD5, partialPath: partialPath, file: pathSource)
+                    await saveRelativePath(existingGameWithSameMD5, partialPath: partialPath, file: destUrl)
                     return
                 }
             }
@@ -192,7 +194,6 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         }
 
         DLOG("Starting database ROM import for: \(queueItem.url.lastPathComponent)")
-        let filename = queueItem.url.lastPathComponent
         let setLocation = Self.setFolderLocation(of: destinationUrl, system: systemID)
         let filenameSansExtension = queueItem.url.deletingPathExtension().lastPathComponent
         let titleFromFilename = PVEmulatorConfiguration.stripDiscNames(fromFilename: filenameSansExtension)
@@ -200,7 +201,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             ? titleFromFilename.normalizedROMTitle()
             : titleFromFilename
         let destinationDir = (systemID.rawValue as NSString)
-        let partialPath: String = setLocation?.romPath ?? (systemID.rawValue as NSString).appendingPathComponent(filename)
+        let partialPath: String = RomDatabase.romPath(for: destinationUrl, systemIdentifier: systemID.rawValue)
         /// Files of a set in its own folder are recorded where they are; flat files keep the legacy `<system>/<name>` form.
         func relatedFile(_ url: URL) -> PVFile {
             setLocation == nil ? PVFile(withPartialPath: destinationDir.appendingPathComponent(url.lastPathComponent)) : PVFile(withURL: url)
@@ -216,7 +217,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
 
             let filesCache = RomDatabase.getFileSystemROMCache(for: system)
             let files = Array(filesCache.keys)
-            let name = RomDatabase.altName(setLocation == nil ? queueItem.url : destinationUrl, systemIdentifier: systemID)
+            let name = RomDatabase.altName(destinationUrl, systemIdentifier: systemID)
 
             return (files, name)
         }
@@ -312,7 +313,6 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // After that, game becomes managed and can't be accessed from background threads
         let gameID = game.id
         let gameTitle = game.title ?? "Unknown"
-        let gameRomPath = game.romPath
         let gameMd5Hash = game.md5Hash
         // needsArtwork is evaluated AFTER the fast path so ArtworkSearchQueue is only queued
         // when the fast exact-match also failed.
@@ -327,17 +327,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         queueItem.gameDatabaseID = gameID
 
         if needsArtwork {
-            // Extract filename from romPath (format: "systemID/filename" or just "filename")
-            let filename: String = {
-                if !gameRomPath.isEmpty {
-                    let components = gameRomPath.components(separatedBy: "/")
-                    let rawFilename = components.count > 1 ? (components.last ?? gameRomPath) : gameRomPath
-                    // Remove file extension (artwork databases don't store extensions)
-                    return (rawFilename as NSString).deletingPathExtension
-                }
-                return ""
-            }()
-
+            // A collision suffix belongs to the file on disk, not the artwork search term.
             let md5Hash = gameMd5Hash.uppercased()
 
             ILOG("GameImporterDatabaseService: Queuing artwork search for game \(gameTitle) (ID: \(gameID))")
@@ -345,7 +335,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             await ArtworkSearchQueue.shared.queueGameForArtworkSearch(
                 gameID: gameID,
                 title: gameTitle,
-                filename: filename,
+                filename: filenameSansExtension,
                 systemID: systemID,
                 md5Hash: md5Hash
             )
@@ -397,11 +387,9 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                         gameToUpdate.file = pvFile
                         ILOG("[LOCAL SCAN FIX] Created PVFile for game: \(gameToUpdate.title)")
                     } else if let existingFile = gameToUpdate.file {
-                        // Update the partial path if it's different. A file in a set folder is
-                        // recorded under its `ROMs/` path, which the resolver finds.
-                        let filePartialPath = MultiFileSetFolder.romLocation(of: file)?.setFolder == nil
-                            ? partialPath
-                            : RelativeRoot.platformDefault.createRelativePath(fromURL: file)
+                        // Match PVFile(withURL:) for both flat ROMs and sets. The game's
+                        // system-relative romPath omits the library's ROMs directory.
+                        let filePartialPath = RelativeRoot.platformDefault.createRelativePath(fromURL: file)
                         if existingFile.partialPath != filePartialPath {
                             existingFile.partialPath = filePartialPath
                             ILOG("[LOCAL SCAN FIX] Updated partialPath for game: \(gameToUpdate.title)")
@@ -999,11 +987,14 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
     /// - Returns: The uppercase MD5 hash string, or nil if calculation failed
     @objc
     public func calculateMD5(forGame game: PVGame) async -> String? {
-        var offset: UInt = 0
-        let systemID = SystemIdentifier(rawValue: game.systemIdentifier)
-
-        // Resolve and verify the ROM file path early to avoid duplicate error logs from header detectors
         guard let romPath = game.file?.url else { return nil }
+        return await calculateMD5(at: romPath, systemIdentifier: game.systemIdentifier)
+    }
+
+    /// Share the same header and format handling before and after the Realm row exists.
+    private func calculateMD5(at romPath: URL, systemIdentifier: String) async -> String? {
+        var offset: UInt = 0
+        let systemID = SystemIdentifier(rawValue: systemIdentifier)
         let fm = FileManager.default
 
         // For directory ROM sets (e.g., MAME unpacked folders), generate a stable identifier
@@ -1011,7 +1002,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // ensures consistent deduplication without reading ROM data.
         var isDirectory: ObjCBool = false
         if fm.fileExists(atPath: romPath.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            let folderKey = "\(game.systemIdentifier)/\(romPath.lastPathComponent)".lowercased()
+            let folderKey = "\(systemIdentifier)/\(romPath.lastPathComponent)".lowercased()
             return folderKey.MD5.uppercased()
         }
 
@@ -1296,12 +1287,20 @@ extension GameImporterDatabaseService {
 
     /// The identity of `queueItem`, read where its files are now (`destUrl` once moved).
     /// A set whose data track can't be found keeps its index MD5, as before.
-    func incomingIdentity(of queueItem: ImportQueueItem, at destUrl: URL) async -> IncomingIdentity? {
-        guard let itemMD5 = (await queueItem.md5Async())?.uppercased() else { return nil }
-        guard queueItem.isMultiFileIndex else {
-            return IncomingIdentity(md5: itemMD5, legacyIndexMD5: nil, fingerprint: nil)
-        }
+    func incomingIdentity(of queueItem: ImportQueueItem, at destUrl: URL, system: SystemIdentifier) async -> IncomingIdentity? {
         let indexURL = FileManager.default.fileExists(atPath: destUrl.path) ? destUrl : queueItem.url
+        guard queueItem.isMultiFileIndex else {
+            guard let md5 = await calculateMD5(at: indexURL, systemIdentifier: system.rawValue)?.uppercased() else { return nil }
+            queueItem.gameIdentityMD5 = md5
+            return IncomingIdentity(md5: md5, legacyIndexMD5: nil, fingerprint: nil)
+        }
+        // CUE cleanup may rewrite the index during placement. Legacy records use
+        // the original listing's hash, captured by the mover before cleanup.
+        var indexMD5 = queueItem.cachedMD5
+        if indexMD5 == nil {
+            indexMD5 = await calculateMD5Async(at: indexURL, fromOffset: 0)
+        }
+        guard let itemMD5 = indexMD5?.uppercased() else { return nil }
         guard let source = MultiFileSetIdentity.source(forIndexAt: indexURL) else {
             WLOG("[IMPORT] No data track found for \(indexURL.lastPathComponent); identifying it by the index file")
             return IncomingIdentity(md5: itemMD5, legacyIndexMD5: nil, fingerprint: nil)
