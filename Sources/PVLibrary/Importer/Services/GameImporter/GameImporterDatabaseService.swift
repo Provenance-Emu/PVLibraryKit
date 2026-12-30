@@ -103,13 +103,12 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         }
         #endif
 
-        let filename = queueItem.url.lastPathComponent
         // A multi-file set in a folder of its own is keyed by that folder too, so a second set
         // with the same index name (disc.gdi) never matches the first one's record.
         let setLocation = Self.setFolderLocation(of: destUrl, system: targetSystem)
-        let pathSource = setLocation == nil ? queueItem.url : destUrl
-        let partialPath = setLocation?.romPath ?? (targetSystem.rawValue as NSString).appendingPathComponent(filename)
-        let similarName = RomDatabase.altName(pathSource, systemIdentifier: targetSystem)
+        // The staging URL can already be gone. The move may also have renamed a colliding ROM.
+        let partialPath = RomDatabase.romPath(for: destUrl, systemIdentifier: targetSystem.rawValue)
+        let similarName = RomDatabase.altName(destUrl, systemIdentifier: targetSystem)
 
         DLOG("Checking game cache for partialPath: \(partialPath) or similarName: \(similarName)")
         let gamesCache = RomDatabase.gamesCache
@@ -130,7 +129,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
 
             // Otherwise, just update the relative path
             DLOG("Updating relative path for existing game")
-            await saveRelativePath(existingGame, partialPath: partialPath, file: pathSource)
+            await saveRelativePath(existingGame, partialPath: partialPath, file: destUrl)
             return
         } else {
             // Check if this is a duplicate by MD5 hash (async to avoid blocking). A cue/gdi/m3u
@@ -156,7 +155,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                         return
                     }
                     ILOG("Found existing game with same MD5 hash: \(existingGameWithSameMD5.title), updating relative path")
-                    await saveRelativePath(existingGameWithSameMD5, partialPath: partialPath, file: pathSource)
+                    await saveRelativePath(existingGameWithSameMD5, partialPath: partialPath, file: destUrl)
                     return
                 }
             }
@@ -192,7 +191,6 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         }
 
         DLOG("Starting database ROM import for: \(queueItem.url.lastPathComponent)")
-        let filename = queueItem.url.lastPathComponent
         let setLocation = Self.setFolderLocation(of: destinationUrl, system: systemID)
         let filenameSansExtension = queueItem.url.deletingPathExtension().lastPathComponent
         let titleFromFilename = PVEmulatorConfiguration.stripDiscNames(fromFilename: filenameSansExtension)
@@ -200,7 +198,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             ? titleFromFilename.normalizedROMTitle()
             : titleFromFilename
         let destinationDir = (systemID.rawValue as NSString)
-        let partialPath: String = setLocation?.romPath ?? (systemID.rawValue as NSString).appendingPathComponent(filename)
+        let partialPath: String = RomDatabase.romPath(for: destinationUrl, systemIdentifier: systemID.rawValue)
         /// Files of a set in its own folder are recorded where they are; flat files keep the legacy `<system>/<name>` form.
         func relatedFile(_ url: URL) -> PVFile {
             setLocation == nil ? PVFile(withPartialPath: destinationDir.appendingPathComponent(url.lastPathComponent)) : PVFile(withURL: url)
@@ -216,7 +214,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
 
             let filesCache = RomDatabase.getFileSystemROMCache(for: system)
             let files = Array(filesCache.keys)
-            let name = RomDatabase.altName(setLocation == nil ? queueItem.url : destinationUrl, systemIdentifier: systemID)
+            let name = RomDatabase.altName(destinationUrl, systemIdentifier: systemID)
 
             return (files, name)
         }
@@ -397,11 +395,9 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                         gameToUpdate.file = pvFile
                         ILOG("[LOCAL SCAN FIX] Created PVFile for game: \(gameToUpdate.title)")
                     } else if let existingFile = gameToUpdate.file {
-                        // Update the partial path if it's different. A file in a set folder is
-                        // recorded under its `ROMs/` path, which the resolver finds.
-                        let filePartialPath = MultiFileSetFolder.romLocation(of: file)?.setFolder == nil
-                            ? partialPath
-                            : RelativeRoot.platformDefault.createRelativePath(fromURL: file)
+                        // Match PVFile(withURL:) for both flat ROMs and sets. The game's
+                        // system-relative romPath omits the library's ROMs directory.
+                        let filePartialPath = RelativeRoot.platformDefault.createRelativePath(fromURL: file)
                         if existingFile.partialPath != filePartialPath {
                             existingFile.partialPath = filePartialPath
                             ILOG("[LOCAL SCAN FIX] Updated partialPath for game: \(gameToUpdate.title)")
