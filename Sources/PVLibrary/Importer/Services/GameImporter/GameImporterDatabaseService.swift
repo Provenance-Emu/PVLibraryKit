@@ -139,7 +139,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             // Check if this is a duplicate by MD5 hash (async to avoid blocking). A cue/gdi/m3u
             // is identified by its data track, and also by its index MD5 for games imported
             // before that rule (`MultiFileSetIdentity`).
-            if let identity = await incomingIdentity(of: queueItem, at: destUrl),
+            if let identity = await incomingIdentity(of: queueItem, at: destUrl, system: targetSystem),
                let found = await existingGame(matching: identity, system: targetSystem) {
                 let existingGameWithSameMD5 = found.game
                 if found.match == .legacyIndex,
@@ -150,12 +150,11 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                 } else {
                     // The same game, or one that can't be told apart. Never point a game whose
                     // files are still in place at another copy's set folder.
-                    if setLocation != nil,
-                       let existingURL = existingGameWithSameMD5.file?.url,
+                    if let existingURL = existingGameWithSameMD5.file?.url,
                        existingURL.standardizedFileURL != destUrl.standardizedFileURL,
                        FileManager.default.fileExists(atPath: existingURL.path) {
                         WLOG("[IMPORT] \(partialPath) is the same game as \(existingGameWithSameMD5.romPath) "
-                             + "(\(existingGameWithSameMD5.title)); leaving that game as it is and not importing this set")
+                             + "(\(existingGameWithSameMD5.title)); leaving that game as it is and keeping its existing file")
                         return
                     }
                     ILOG("Found existing game with same MD5 hash: \(existingGameWithSameMD5.title), updating relative path")
@@ -988,11 +987,14 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
     /// - Returns: The uppercase MD5 hash string, or nil if calculation failed
     @objc
     public func calculateMD5(forGame game: PVGame) async -> String? {
-        var offset: UInt = 0
-        let systemID = SystemIdentifier(rawValue: game.systemIdentifier)
-
-        // Resolve and verify the ROM file path early to avoid duplicate error logs from header detectors
         guard let romPath = game.file?.url else { return nil }
+        return await calculateMD5(at: romPath, systemIdentifier: game.systemIdentifier)
+    }
+
+    /// Share the same header and format handling before and after the Realm row exists.
+    private func calculateMD5(at romPath: URL, systemIdentifier: String) async -> String? {
+        var offset: UInt = 0
+        let systemID = SystemIdentifier(rawValue: systemIdentifier)
         let fm = FileManager.default
 
         // For directory ROM sets (e.g., MAME unpacked folders), generate a stable identifier
@@ -1000,7 +1002,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // ensures consistent deduplication without reading ROM data.
         var isDirectory: ObjCBool = false
         if fm.fileExists(atPath: romPath.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            let folderKey = "\(game.systemIdentifier)/\(romPath.lastPathComponent)".lowercased()
+            let folderKey = "\(systemIdentifier)/\(romPath.lastPathComponent)".lowercased()
             return folderKey.MD5.uppercased()
         }
 
@@ -1285,12 +1287,14 @@ extension GameImporterDatabaseService {
 
     /// The identity of `queueItem`, read where its files are now (`destUrl` once moved).
     /// A set whose data track can't be found keeps its index MD5, as before.
-    func incomingIdentity(of queueItem: ImportQueueItem, at destUrl: URL) async -> IncomingIdentity? {
-        guard let itemMD5 = (await queueItem.md5Async())?.uppercased() else { return nil }
-        guard queueItem.isMultiFileIndex else {
-            return IncomingIdentity(md5: itemMD5, legacyIndexMD5: nil, fingerprint: nil)
-        }
+    func incomingIdentity(of queueItem: ImportQueueItem, at destUrl: URL, system: SystemIdentifier) async -> IncomingIdentity? {
         let indexURL = FileManager.default.fileExists(atPath: destUrl.path) ? destUrl : queueItem.url
+        guard queueItem.isMultiFileIndex else {
+            guard let md5 = await calculateMD5(at: indexURL, systemIdentifier: system.rawValue)?.uppercased() else { return nil }
+            queueItem.gameIdentityMD5 = md5
+            return IncomingIdentity(md5: md5, legacyIndexMD5: nil, fingerprint: nil)
+        }
+        guard let itemMD5 = await calculateMD5Async(at: indexURL, fromOffset: 0)?.uppercased() else { return nil }
         guard let source = MultiFileSetIdentity.source(forIndexAt: indexURL) else {
             WLOG("[IMPORT] No data track found for \(indexURL.lastPathComponent); identifying it by the index file")
             return IncomingIdentity(md5: itemMD5, legacyIndexMD5: nil, fingerprint: nil)

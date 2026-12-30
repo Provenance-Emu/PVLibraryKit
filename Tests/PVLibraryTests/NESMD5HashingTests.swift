@@ -18,6 +18,26 @@ struct NESMD5HashingTests {
 
     let databaseService = GameImporterDatabaseService()
 
+    @Test
+    func renamedImportMatchesExistingGameAfterStagingIsRemoved() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = root.appendingPathComponent("Game.nes")
+        let moved = root.appendingPathComponent("Game_1.nes")
+        let existing = root.appendingPathComponent("Existing.nes")
+        let bytes = Data(Self.validINESHeader + Array(repeating: UInt8(7), count: 40960))
+        try bytes.write(to: staged)
+        try bytes.write(to: existing)
+        let item = ImportQueueItem(url: staged)
+        try FileManager.default.moveItem(at: staged, to: moved)
+        let identity = await databaseService.incomingIdentity(of: item, at: moved, system: .NES)
+        let other = await databaseService.incomingIdentity(of: ImportQueueItem(url: existing), at: existing, system: .NES)
+        let expected = try #require(other?.md5)
+        #expect(identity?.md5 == expected)
+        #expect(item.gameIdentityMD5 == expected)
+    }
+
     // MARK: - Test Data
 
     /// iNES header magic bytes: "NES" followed by MS-DOS EOF marker (0x1A)
