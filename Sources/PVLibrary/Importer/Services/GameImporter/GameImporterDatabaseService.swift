@@ -116,7 +116,11 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // Check if the file is already in the correct location and has a database entry
         let isInCorrectLocation = destUrl.path == queueItem.url.path
 
-        if let existingGame = gamesCache[partialPath] ?? gamesCache[similarName],
+        // A collision suffix only guarantees an unused file name. A missing ROM can
+        // still own that name in Realm. Resolve moved collisions and server copies by content.
+        if !queueItem.requiresContentBasedDuplicateCheck,
+           destUrl.lastPathComponent == queueItem.url.lastPathComponent,
+           let existingGame = gamesCache[partialPath] ?? gamesCache[similarName],
            targetSystem.rawValue == existingGame.systemIdentifier {
             DLOG("Found existing game in cache: \(existingGame.title)")
 
