@@ -1294,7 +1294,13 @@ extension GameImporterDatabaseService {
             queueItem.gameIdentityMD5 = md5
             return IncomingIdentity(md5: md5, legacyIndexMD5: nil, fingerprint: nil)
         }
-        guard let itemMD5 = await calculateMD5Async(at: indexURL, fromOffset: 0)?.uppercased() else { return nil }
+        // CUE cleanup may rewrite the index during placement. Legacy records use
+        // the original listing's hash, captured by the mover before cleanup.
+        var indexMD5 = queueItem.cachedMD5
+        if indexMD5 == nil {
+            indexMD5 = await calculateMD5Async(at: indexURL, fromOffset: 0)
+        }
+        guard let itemMD5 = indexMD5?.uppercased() else { return nil }
         guard let source = MultiFileSetIdentity.source(forIndexAt: indexURL) else {
             WLOG("[IMPORT] No data track found for \(indexURL.lastPathComponent); identifying it by the index file")
             return IncomingIdentity(md5: itemMD5, legacyIndexMD5: nil, fingerprint: nil)

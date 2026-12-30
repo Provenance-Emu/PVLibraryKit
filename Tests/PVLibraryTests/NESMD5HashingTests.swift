@@ -38,6 +38,23 @@ struct NESMD5HashingTests {
         #expect(item.gameIdentityMD5 == expected)
     }
 
+    @Test
+    func cleanedCuePreservesCachedLegacyIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = root.appendingPathComponent("Incoming.cue")
+        let moved = root.appendingPathComponent("Installed.cue")
+        try Data("REM Original".utf8).write(to: staged)
+        let item = ImportQueueItem(url: staged)
+        let cached = await item.md5Async()
+        let original = try #require(cached)
+        try FileManager.default.moveItem(at: staged, to: moved)
+        try Data("REM Cleaned".utf8).write(to: moved)
+        let identity = await databaseService.incomingIdentity(of: item, at: moved, system: .PSX)
+        #expect(identity?.md5 == original.uppercased())
+    }
+
     // MARK: - Test Data
 
     /// iNES header magic bytes: "NES" followed by MS-DOS EOF marker (0x1A)
