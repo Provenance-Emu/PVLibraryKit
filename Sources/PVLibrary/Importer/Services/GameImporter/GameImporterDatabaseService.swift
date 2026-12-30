@@ -314,7 +314,6 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         // After that, game becomes managed and can't be accessed from background threads
         let gameID = game.id
         let gameTitle = game.title ?? "Unknown"
-        let gameRomPath = game.romPath
         let gameMd5Hash = game.md5Hash
         // needsArtwork is evaluated AFTER the fast path so ArtworkSearchQueue is only queued
         // when the fast exact-match also failed.
@@ -329,17 +328,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         queueItem.gameDatabaseID = gameID
 
         if needsArtwork {
-            // Extract filename from romPath (format: "systemID/filename" or just "filename")
-            let filename: String = {
-                if !gameRomPath.isEmpty {
-                    let components = gameRomPath.components(separatedBy: "/")
-                    let rawFilename = components.count > 1 ? (components.last ?? gameRomPath) : gameRomPath
-                    // Remove file extension (artwork databases don't store extensions)
-                    return (rawFilename as NSString).deletingPathExtension
-                }
-                return ""
-            }()
-
+            // A collision suffix belongs to the file on disk, not the artwork search term.
             let md5Hash = gameMd5Hash.uppercased()
 
             ILOG("GameImporterDatabaseService: Queuing artwork search for game \(gameTitle) (ID: \(gameID))")
@@ -347,7 +336,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             await ArtworkSearchQueue.shared.queueGameForArtworkSearch(
                 gameID: gameID,
                 title: gameTitle,
-                filename: filename,
+                filename: filenameSansExtension,
                 systemID: systemID,
                 md5Hash: md5Hash
             )
