@@ -22,6 +22,19 @@ final class PVMediaCacheEmptyTests: XCTestCase {
         Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
     }
 
+    func testDeleteCompletesBeforeTheKeyIsReused() async throws {
+        let key = UUID().uuidString
+        let file = try XCTUnwrap(PVMediaCache.filePath(forKey: key))
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1]).write(to: file)
+        try PVMediaCache.deleteImage(forKey: key)
+        XCTAssertFalse(PVMediaCache.fileExists(forKey: key))
+        try PVMediaCache.deleteImage(forKey: key)
+        try Data([2]).write(to: file)
+        await Task.yield()
+        XCTAssertEqual(try Data(contentsOf: file), Data([2]))
+    }
+
     func testCacheFileNamesHashesKeysAndDropsEmptyOnes() {
         let customArtworkKey = "artwork_abc_123"
 
