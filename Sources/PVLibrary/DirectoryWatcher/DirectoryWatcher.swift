@@ -383,23 +383,22 @@ public final class DirectoryWatcher: ObservableObject {
             try FileManager.default.createDirectory(at: tempExtractionDir, withIntermediateDirectories: true, attributes: nil)
 
             var extractedFiles: [URL] = []
+            let publish: @MainActor @Sendable (Double) -> Void = { [weak self] progress in
+                self?.extractionProgress = progress
+                NotificationCenter.default.post(
+                    name: .archiveExtractionProgress,
+                    object: nil,
+                    userInfo: [
+                        "progress": progress,
+                        "path": filePath.path,
+                        "filename": filePath.lastPathComponent,
+                        "timestamp": Date()
+                    ]
+                )
+            }
             for try await extractedFile in extractor.extract(at: filePath, to: tempExtractionDir, progress: { progress in
                 ILOG("Extraction progress for \(filePath.lastPathComponent): \(Int(progress * 100))%")
-                self.extractionProgress = progress
-
-                // Post notification for extraction progress
-                Task { @MainActor in
-                    NotificationCenter.default.post(
-                        name: .archiveExtractionProgress,
-                        object: nil,
-                        userInfo: [
-                            "progress": progress,
-                            "path": filePath.path,
-                            "filename": filePath.lastPathComponent,
-                            "timestamp": Date()
-                        ]
-                    )
-                }
+                DispatchQueue.main.async { publish(progress) }
             }) {
                 extractedFiles.append(extractedFile)
                 updateExtractionStatus(.updatedArchive(path: extractedFile))

@@ -14,24 +14,6 @@ import Combine
 import PVLogging
 import AsyncAlgorithms
 
-extension SevenZipEntryInfo: @unchecked @retroactive Sendable {
-//    public func send(to encoder: Encoder) throws {
-//        var container = encoder.singleValueContainer()
-//        try container.encode(self.name)
-//        try container.encode(self.size)
-//        try container.encode(self.crc)
-//        try container.encode(self.isEmpty)
-//    }
-}
-
-extension SevenZipEntry: @unchecked @retroactive Sendable {
-//    public func send(to encoder: Encoder) throws {
-//        var container = encoder.singleValueContainer()
-//        try container.encode(self.data)
-//        try container.encode(self.info)
-//    }
-}
-
 extension SWCompression.CompressionMethod {
     func decompress(data: Data) throws -> Data {
         let decompressedData: Data
@@ -109,7 +91,7 @@ public final actor Extractor {
 
     private func decompress(entries: [ZipEntry]) async throws -> [DecompressedEntry] {
         let r = await Task {
-            let result = await entries.async.compactMap { entry -> DecompressedEntry? in
+            let result = entries.async.compactMap { entry -> DecompressedEntry? in
                 guard let data = entry.data else {
                     ELOG("Nil data")
                     return nil

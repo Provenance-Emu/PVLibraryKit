@@ -687,7 +687,7 @@ public final class GameImporter: GameImporting, ObservableObject {
         /// Uses a simple synchronous iteration instead of the heavier
         /// async-reduce that was creating unnecessary actor hops.
         @MainActor
-        @Sendable func updateSystemToPathMap() -> [String: URL] {
+        func updateSystemToPathMap() -> [String: URL] {
             let systems = PVSystem.all.toArray()
             var map = [String: URL]()
             map.reserveCapacity(systems.count)
@@ -2960,12 +2960,13 @@ public final class GameImporter: GameImporting, ObservableObject {
             ILOG("Starting extraction stream for \(archiveType.rawValue) archive")
             var fileCount = 0
 
-            for try await extractedFile in extractor.extract(at: archiveURL, to: tempExtractionDir, progress: { [weak self] progress in
-                let progressPercent = Int(progress * 100)
-                VLOG("Extraction progress: \(progressPercent)%")
-                Task { @MainActor in
-                    self?.updateImporterStatus("Extracting \(archiveURL.lastPathComponent): \(progressPercent)%")
-                }
+            let publish: @MainActor @Sendable (Double) -> Void = { [weak self] progress in
+                let percent = Int(progress * 100)
+                VLOG("Extraction progress: \(percent)%")
+                self?.updateImporterStatus("Extracting \(archiveURL.lastPathComponent): \(percent)%")
+            }
+            for try await extractedFile in extractor.extract(at: archiveURL, to: tempExtractionDir, progress: { progress in
+                DispatchQueue.main.async { publish(progress) }
             }) {
                 fileCount += 1
                 VLOG("Received extracted file #\(fileCount): \(extractedFile.path)")
@@ -3193,8 +3194,9 @@ public final class GameImporter: GameImporting, ObservableObject {
 
         // Add extracted files to import queue
         if !filesToImport.isEmpty {
+            let importCount = filesToImport.count
             await MainActor.run {
-                updateImporterStatus("Importing \(filesToImport.count) extracted file(s) from \(archiveURL.lastPathComponent)")
+                updateImporterStatus("Importing \(importCount) extracted file(s) from \(archiveURL.lastPathComponent)")
             }
             await addImports(forPaths: filesToImport)
             ILOG("Added \(filesToImport.count) extracted files to import queue")
