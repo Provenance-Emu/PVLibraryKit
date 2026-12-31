@@ -73,12 +73,19 @@ public actor CloudKitInitialSyncer {
     private let maxRetryAttempts = 3
     private let retryDelaySeconds: [TimeInterval] = [5, 15, 30] // Exponential backoff
 
-    /// Sync progress publisher
-    private let syncProgressSubject = CurrentValueSubject<CloudKitInitialSyncProgress, Never>(CloudKitInitialSyncProgress())
-
-    /// Sync progress publisher
+    /// Actor-owned snapshots are delivered to UI subscribers in publication order.
     public var syncProgressPublisher: AnyPublisher<CloudKitInitialSyncProgress, Never> {
-        syncProgressSubject.eraseToAnyPublisher()
+        Self.progressPublisher(for: $syncProgress)
+    }
+
+    static func progressPublisher(
+        for snapshots: Published<CloudKitInitialSyncProgress>.Publisher
+    ) -> AnyPublisher<CloudKitInitialSyncProgress, Never> {
+        snapshots.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    }
+
+    private func publish(_ progress: CloudKitInitialSyncProgress) {
+        syncProgress = progress
     }
 
     /// Current sync progress
@@ -110,11 +117,6 @@ public actor CloudKitInitialSyncer {
         self.romsSyncer = romsSyncer
         self.saveStatesSyncer = saveStatesSyncer
         self.nonDatabaseSyncer = nonDatabaseSyncer
-
-        // Subscribe to progress updates
-        syncProgressSubject
-            .receive(on: DispatchQueue.main)
-            .assign(to: &$syncProgress)
     }
 
     /// Configures the shared instance. Resets `shared` to nil before attempting creation; leaves nil on failure.
@@ -238,14 +240,12 @@ public actor CloudKitInitialSyncer {
             DLOG("🔄 [performInitialSync] Force sync enabled, skipping sync needed check")
         }
 
-        // Set sync in progress
+        // Another caller can start a sync while the eligibility check is suspended.
+        guard !isInitialSyncInProgress else { return 0 }
         isInitialSyncInProgress = true
 
         // Reset progress
-        var progress = CloudKitInitialSyncProgress()
-        await MainActor.run {
-            syncProgressSubject.send(progress)
-        }
+        syncProgress = CloudKitInitialSyncProgress()
 
         DLOG("""
              Starting initial CloudKit sync...
@@ -268,12 +268,6 @@ public actor CloudKitInitialSyncer {
 
             romCount = try await withTimeout(seconds: 300) { // 5-minute timeout
                 await romSyncTask.value
-            }
-
-            progress.romsTotal = romCount
-            progress.romsCompleted = romCount
-            await MainActor.run {
-                syncProgressSubject.send(progress)
             }
 
             DLOG("Successfully synced \(romCount) ROMs")
@@ -305,7 +299,6 @@ public actor CloudKitInitialSyncer {
                 await saveStateSyncTask.value
             }
 
-            progress.saveStatesTotal = saveStateCount
             DLOG("✅ Successfully synced \(saveStateCount) save states")
             totalCount += saveStateCount
         } catch is TimeoutError {
@@ -328,12 +321,6 @@ public actor CloudKitInitialSyncer {
 
             biosCount = try await withTimeout(seconds: 180) { // 3-minute timeout
                 await biosSyncTask.value
-            }
-
-            progress.biosTotal = biosCount
-            progress.biosCompleted = biosCount
-            await MainActor.run {
-                syncProgressSubject.send(progress)
             }
 
             DLOG("Successfully synced \(biosCount) BIOS files")
@@ -375,10 +362,7 @@ public actor CloudKitInitialSyncer {
         }
 
         // Complete progress
-        progress.isComplete = true
-        await MainActor.run {
-            syncProgressSubject.send(progress)
-        }
+        syncProgress.isComplete = true
 
         // Process retry queue after main sync
         await processRetryQueue()
@@ -549,6 +533,20 @@ public actor CloudKitInitialSyncer {
 
     // MARK: - Private Methods
 
+    private func uploadROM(md5: String, title: String, file: URL?) async throws {
+        if let syncer = romsSyncer as? CloudKitRomsSyncer, let file {
+            let id = await syncer.queueROMUpload(md5: md5, gameTitle: title, filePath: file, priority: .normal)
+            CloudSyncManager.syncLog.event(.upload, item: "rom/\(md5)", status: .inProgress,
+                                           detail: "queued task=\(id)")
+        } else {
+            try await romsSyncer.uploadGame(md5)
+        }
+    }
+
+    private func uploadSaveState(_ frozenSave: PVSaveState) async throws {
+        try await saveStatesSyncer.uploadSaveState(for: frozenSave).toAsync()
+    }
+
     /// Sync all ROMs to CloudKit
     /// - Parameter forceSync: If true, upload all ROMs regardless of existing cloudRecordID
     /// - Returns: Number of ROMs synced
@@ -561,7 +559,7 @@ public actor CloudKitInitialSyncer {
         do {
             let realm = RomDatabase.sharedInstance.realm
             let realmGames = realm.objects(PVGame.self).filter("contentless == false")
-            let unsortedGames = Array(realmGames) // Convert to array to avoid Realm invalidation issues
+            let unsortedGames = Array(realmGames.freeze())
 
             // Sort games by file size (smallest first) for better reliability
             let games = unsortedGames.sorted { game1, game2 in
@@ -573,11 +571,9 @@ public actor CloudKitInitialSyncer {
             syncLog.info("Found \(games.count) ROMs, sorted by size")
 
             // Update progress
-            var progress = await MainActor.run { syncProgressSubject.value }
+            var progress = await syncProgress
             progress.romsTotal = games.count
-            await MainActor.run {
-                syncProgressSubject.send(progress)
-            }
+            await publish(progress)
 
             // Use the injected ROM syncer
 
@@ -589,13 +585,13 @@ public actor CloudKitInitialSyncer {
 
             for game in games {
                 // Skip logic: only skip if not forcing sync AND record has cloudRecordID AND assets verified in CloudKit
-                if !forceSync && game.cloudRecordID != nil && !game.cloudRecordID!.isEmpty && game.hasCloudAssets {
+                if !forceSync && game.cloudRecordID?.isEmpty == false && game.hasCloudAssets {
                     syncLog.event(.skip, item: "rom/\(game.md5Hash)", status: .exists, detail: "already synced")
                     progress.romsCompleted += 1
                     syncedCount += 1
                     // Batch: only send progress every N skipped items to avoid main-thread flooding
                     if progress.romsCompleted % progressBatchSize == 0 {
-                        syncProgressSubject.send(progress)
+                        await publish(progress)
                     }
                     continue
                 }
@@ -603,21 +599,7 @@ public actor CloudKitInitialSyncer {
                 syncLog.event(.upload, item: "rom/\(game.md5Hash)", status: .pending, detail: forceSync ? "force" : "new", size: game.fileSize)
 
                 do {
-                    // Queue the upload instead of blocking sync
-                    if let romSyncer = romsSyncer as? CloudKitRomsSyncer,
-                       let romURL = game.file?.url {
-                        let taskId = await romSyncer.queueROMUpload(
-                            md5: game.md5Hash,
-                            gameTitle: game.title,
-                            filePath: romURL,
-                            priority: .normal
-                        )
-                        syncLog.event(.upload, item: "rom/\(game.md5Hash)", status: .inProgress, detail: "queued task=\(taskId)")
-                    } else {
-                        // Fallback to direct upload if queueing fails
-                        try await romsSyncer.uploadGame(game.md5Hash)
-                    }
-
+                    try await uploadROM(md5: game.md5Hash, title: game.title, file: game.file?.url)
                     syncedCount += 1
                     syncLog.event(.upload, item: "rom/\(game.md5Hash)", status: .ok)
 
@@ -649,10 +631,10 @@ public actor CloudKitInitialSyncer {
 
                 // Update progress on uploads (always send for actual uploads since they're infrequent)
                 progress.romsCompleted += 1
-                syncProgressSubject.send(progress)
+                await publish(progress)
             }
             // Flush final progress after loop
-            syncProgressSubject.send(progress)
+            await publish(progress)
 
             syncLog.event(.complete, item: "syncAllROMs", status: .ok, detail: "\(syncedCount)/\(games.count) synced")
             return syncedCount
@@ -669,20 +651,17 @@ public actor CloudKitInitialSyncer {
     @MainActor
     private func syncAllSaveStates(forceSync: Bool = false) async -> Int {
         ILOG("[SYNC] Starting save state sync to CloudKit (forceSync: \(forceSync))...")
-        DLOG("[SYNC] saveStatesSyncer type: \(type(of: saveStatesSyncer))")
 
         do {
             let realm = RomDatabase.sharedInstance.realm
-            let saveStates = Array(realm.objects(PVSaveState.self)) // Convert to array to avoid invalidation
+            let saveStates = Array(realm.objects(PVSaveState.self).freeze())
 
             ILOG("[SYNC] Found \(saveStates.count) save states in Realm")
 
             // Update progress
-            var progress = await MainActor.run { syncProgressSubject.value }
+            var progress = await syncProgress
             progress.saveStatesTotal = saveStates.count
-            await MainActor.run {
-                syncProgressSubject.send(progress)
-            }
+            await publish(progress)
 
             // Use the injected save states syncer
 
@@ -697,19 +676,19 @@ public actor CloudKitInitialSyncer {
                 // emulation) wants the sync layer to yield. This prevents us
                 // from spending minutes uploading save states while the user
                 // is waiting on a ROM download.
-                if await MainActor.run(body: { CloudSyncManager.shared.shouldYieldSync }) {
+                if CloudSyncManager.shared.shouldYieldSync {
                     syncLog.event(.skip, item: "syncAllSaveStates", status: .skipped, detail: "yielding mid-loop")
                     break
                 }
                 if Task.isCancelled { break }
 
                 // Skip logic: only skip if not forcing sync AND record has cloudRecordID
-                if !forceSync && saveState.cloudRecordID != nil && !saveState.cloudRecordID!.isEmpty {
+                if !forceSync && saveState.cloudRecordID?.isEmpty == false {
                     syncLog.event(.skip, item: "save/\(saveState.id)", status: .exists)
                     progress.saveStatesCompleted += 1
                     syncedCount += 1
                     if progress.saveStatesCompleted % progressBatchSize == 0 {
-                        syncProgressSubject.send(progress)
+                        await publish(progress)
                     }
                     continue
                 }
@@ -717,12 +696,12 @@ public actor CloudKitInitialSyncer {
                 syncLog.event(.upload, item: "save/\(saveState.id)", status: .pending, detail: forceSync ? "force" : "new")
 
                 do {
-                    try await saveStatesSyncer.uploadSaveState(for: saveState).toAsync()
+                    try await uploadSaveState(saveState)
                     syncedCount += 1
                     syncLog.event(.upload, item: "save/\(saveState.id)", status: .ok)
 
                     progress.saveStatesCompleted += 1
-                    syncProgressSubject.send(progress)
+                    await publish(progress)
                 } catch {
                     syncLog.event(.upload, item: "save/\(saveState.id)", status: .failed, detail: error.localizedDescription)
 
@@ -740,6 +719,7 @@ public actor CloudKitInitialSyncer {
                 }
             }
 
+            await publish(progress)
             syncLog.event(.complete, item: "syncAllSaveStates", status: .ok, detail: "\(syncedCount)/\(saveStates.count) synced")
             return syncedCount
         } catch {
@@ -769,11 +749,9 @@ public actor CloudKitInitialSyncer {
             syncLog.info("Found \(biosFiles.count) BIOS files")
 
             // Update progress
-            var progress = await MainActor.run { syncProgressSubject.value }
+            var progress = await syncProgress
             progress.biosTotal = biosFiles.count
-            await MainActor.run {
-                syncProgressSubject.send(progress)
-            }
+            await publish(progress)
 
             // Create CloudKit syncer with proper managed directories
             let errorHandler = CloudSyncErrorHandler()
@@ -783,6 +761,7 @@ public actor CloudKitInitialSyncer {
             // Sync each BIOS file
             var syncedCount = 0
             for bios in biosFiles {
+                guard !bios.isInvalidated else { continue }
                 let biosFilename = bios.file?.fileName ?? bios.expectedFilename
 
                 // Skip if already synced - ALWAYS verify the record has asset
@@ -798,7 +777,7 @@ public actor CloudKitInitialSyncer {
                                 bios.cloudRecordID = sanitizedRecordID
                             }
                             progress.biosCompleted += 1
-                            await MainActor.run { syncProgressSubject.send(progress) }
+                            await publish(progress)
                             syncedCount += 1
                             continue
                         }
@@ -809,7 +788,7 @@ public actor CloudKitInitialSyncer {
                     } else {
                         syncLog.event(.skip, item: "bios/\(biosFilename)", status: .exists, detail: "asset verified")
                         progress.biosCompleted += 1
-                        await MainActor.run { syncProgressSubject.send(progress) }
+                        await publish(progress)
                         syncedCount += 1
                         continue
                     }
@@ -842,12 +821,13 @@ public actor CloudKitInitialSyncer {
 
                     // Update Realm object with CloudKit record ID
                     try await realm.asyncWrite {
+                        guard !bios.isInvalidated else { return }
                         bios.cloudRecordID = record.recordID.recordName
                     }
 
                     syncedCount += 1
                     progress.biosCompleted += 1
-                    await MainActor.run { syncProgressSubject.send(progress) }
+                    await publish(progress)
                 } catch {
                     syncLog.event(.upload, item: "bios/\(biosFilename)", status: .failed, detail: error.localizedDescription)
                 }
@@ -924,7 +904,7 @@ public actor CloudKitInitialSyncer {
             var syncCounts: [String: Int] = [:]
 
             // Update progress with total counts
-            var progress = await MainActor.run { syncProgressSubject.value }
+            var progress = syncProgress
 
             // Process Battery States
 
@@ -1057,10 +1037,7 @@ public actor CloudKitInitialSyncer {
             DLOG("Batch \(batchRange) completed: \(batchSuccessCount)/\(batch.count) files successful, \(batchErrors.count) errors")
 
             // Update progress after each batch
-            let updatedProgress = progressUpdater(syncedCount)
-            await MainActor.run {
-                syncProgressSubject.send(updatedProgress)
-            }
+            syncProgress = progressUpdater(syncedCount)
 
             // Provide a summary of errors if any
             if !batchErrors.isEmpty {

@@ -7,7 +7,7 @@
 
 import Foundation
 
-public struct CloudKitInitialSyncProgress {
+public struct CloudKitInitialSyncProgress: Sendable {
     /// Total number of ROMs to sync
     public var romsTotal: Int = 0
 
