@@ -1575,7 +1575,7 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
     ///   - systemID: Optional system identifier to associate with the record.
     /// - Returns: The saved CloudKit record.
     public func uploadFile(_ file: URL, gameID: String? = nil, systemID: SystemIdentifier? = nil) async throws -> CKRecord {
-        return try await runOnQueue {
+        return try await runOnQueue { [self] in
             // Respect emulation pause: do not upload while emulation is running
             if await MainActor.run(body: { CloudSyncManager.shared.isPausedForEmulation }) {
                 CloudSyncManager.syncLog.event(.skip, item: "upload/\(file.lastPathComponent)", status: .skipped, detail: "paused for emulation")
@@ -1586,7 +1586,7 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
             let filename = file.lastPathComponent
             DLOG("Initiating upload for file: \(filename)")
 
-        return try await SyncProgressTracker.shared.trackOperation(operation: "Uploading \(filename)") { progressTracker in
+        return try await SyncProgressTracker.shared.trackOperation(operation: "Uploading \(filename)") { [weak self] progressTracker in
             // Use retry strategy for CloudKit operations
             do {
                 let result = try await CloudKitRetryStrategy.retryCloudKitOperation(
