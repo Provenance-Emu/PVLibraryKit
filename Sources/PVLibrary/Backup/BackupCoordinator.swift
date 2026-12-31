@@ -106,6 +106,8 @@ public final class BackupCoordinator: ObservableObject {
 
     /// Starts a restore. Runs on a background task owned by the coordinator.
     public func startRestore(from url: URL, contents: BackupContents) {
+        // Restore replaces live files and cannot be interrupted safely once it starts.
+        guard restoreID == nil else { return }
         let id = UUID()
         restoreID = id
         restoreState = .inProgress(.restoring)
@@ -138,7 +140,7 @@ public final class BackupCoordinator: ObservableObject {
     }
 
     public func resetRestoreState() {
-        restoreID = nil
+        guard restoreID == nil else { return }
         restoreState = .idle
     }
 }
