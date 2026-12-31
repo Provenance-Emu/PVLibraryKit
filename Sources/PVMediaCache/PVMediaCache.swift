@@ -343,18 +343,15 @@ public final class PVMediaCache: NSObject, Sendable {
         let keyHash: String = key.md5Hash
         let cachePath = self.cachePath.appendingPathComponent(keyHash, isDirectory: false)
 
-        Task { @MainActor in
-            removeAllMemCacheVariants(keyHash: keyHash)
-
-            if FileManager.default.fileExists(atPath: cachePath.path) {
-                do {
-                    try FileManager.default.removeItem(at: cachePath)
-                } catch {
-                    DLOG("Unable to delete cache item: \(cachePath.path) because: \(error.localizedDescription)")
-                    throw error
-                }
-            }
+        do {
+            try FileManager.default.removeItem(at: cachePath)
+        } catch CocoaError.fileNoSuchFile {
+            // A cache entry may already have been evicted from disk.
+        } catch {
+            DLOG("Unable to delete cache item: \(cachePath.path) because: \(error.localizedDescription)")
+            throw error
         }
+        removeAllMemCacheVariants(keyHash: keyHash)
     }
 
     // MARK: - Memory cache keys
@@ -377,7 +374,6 @@ public final class PVMediaCache: NSObject, Sendable {
     }
 
     /// Remove every decode variant of `keyHash` from the memory cache.
-    @MainActor
     static func removeAllMemCacheVariants(keyHash: String) {
         for cacheKey in allMemCacheKeys(keyHash: keyHash) {
             memCache.removeObject(forKey: cacheKey as NSString)
