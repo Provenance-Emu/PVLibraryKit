@@ -150,11 +150,36 @@ struct SaveStateUploadCompletionTests {
         try Data([2]).write(to: pending)
         SaveStateUpload.recoverInterruptedCleanup(in: directory)
         #expect(try Data(contentsOf: save) == Data([1]))
-        let retained = pending.deletingPathExtension().appendingPathExtension("pv-upload-retained")
+        let token = pending.deletingPathExtension().pathExtension
+        let retained = directory.appendingPathComponent("Recovered-\(token).svs")
         #expect(try Data(contentsOf: retained) == Data([2]))
         try await SaveStateUpload.perform(.empty(), localFile: save, deleteAfterUpload: { true })
         SaveStateUpload.recoverInterruptedCleanup(in: directory)
         #expect(!FileManager.default.fileExists(atPath: save.path))
         #expect(try Data(contentsOf: retained) == Data([2]))
+    }
+
+    @Test
+    func recoverySkipsAnActiveCleanupAndExposesOlderRetainedFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let save = directory.appendingPathComponent("slot.svs")
+        try Data([1]).write(to: save)
+        try SaveStateUpload.withStagedFile(for: save) { staged in
+            SaveStateUpload.recoverInterruptedCleanup(in: directory)
+            #expect(!FileManager.default.fileExists(atPath: save.path))
+            #expect(try Data(contentsOf: staged) == Data([1]))
+            try FileManager.default.removeItem(at: staged)
+        }
+        let retained = SaveStateUpload.pendingFile(for: save).deletingPathExtension().appendingPathExtension("pv-upload-retained")
+        try Data([2]).write(to: retained)
+        SaveStateUpload.recoverInterruptedCleanup(in: directory)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(files.count == 1)
+        let recovered = try #require(files.first)
+        #expect(recovered.pathExtension == "svs")
+        #expect(recovered.lastPathComponent != save.lastPathComponent)
+        #expect(try Data(contentsOf: recovered) == Data([2]))
     }
 }
