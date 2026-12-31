@@ -119,17 +119,49 @@ public extension RomDatabase {
         }
     }
 
+    /// A recovered copy has a new identity but belongs to the game and core of the original slot.
+    /// Keep it on disk for a later scan if the matching metadata is not available yet.
+    internal static func recoveredUpload(at url: URL, in realm: Realm) -> PVSaveState? {
+        guard url.lastPathComponent.hasSuffix(".recovered.svs") else { return nil }
+        let candidate = url.deletingPathExtension().deletingPathExtension()
+        let id = candidate.pathExtension
+        let original = candidate.deletingPathExtension()
+        guard UUID(uuidString: id) != nil, realm.object(ofType: PVSaveState.self, forPrimaryKey: id) == nil,
+              let version = SaveStateUpload.FileVersion(url), version.bytes > 0 else { return nil }
+
+        let metadata = (try? Data(contentsOf: original.appendingPathExtension("json"))).flatMap {
+            try? JSONDecoder().decode(SaveStateMetadata.self, from: $0)
+        }
+        let game: PVGame
+        let core: PVCore
+        if let metadata {
+            guard let owner = realm.object(ofType: PVGame.self, forPrimaryKey: metadata.game.md5),
+                  let emulator = realm.object(ofType: PVCore.self, forPrimaryKey: PVCore.currentIdentifier(for: metadata.core.identifier)) else { return nil }
+            game = owner
+            core = emulator
+        } else {
+            guard let slot = realm.objects(PVSaveState.self).first(where: { $0.file?.url?.standardizedFileURL == original.standardizedFileURL }),
+                  let owner = slot.game, let emulator = slot.core else { return nil }
+            game = owner
+            core = emulator
+        }
+        let state = PVSaveState(withGame: game, core: core, file: PVFile(withURL: url, relativeRoot: .iCloud),
+                                date: version.modified, createdWithCoreVersion: metadata?.core.project.version)
+        state.id = id
+        return state
+    }
+
     func recoverSaveStates(forPath path: URL) {
         SaveStateUpload.recoverInterruptedCleanup(in: path)
         let fileManager = FileManager.default
 
         // Get all .svs.json files in the directory
-        guard let jsonFiles = try? fileManager.contentsOfDirectory(at: path, includingPropertiesForKeys: nil)
-            .filter({ $0.pathExtension == "json" && $0.lastPathComponent.contains(".svs.") }) else {
+        guard let files = try? fileManager.contentsOfDirectory(at: path, includingPropertiesForKeys: nil) else {
             ELOG("[SYNC] Failed to read directory contents at \(path)")
             return
         }
 
+        let jsonFiles = files.filter { $0.pathExtension == "json" && $0.lastPathComponent.contains(".svs.") }
         ILOG("[SYNC] Scanning for save state recovery at: \(path.lastPathComponent), found \(jsonFiles.count) JSON metadata files")
 
 #if DEBUG
@@ -247,6 +279,12 @@ public extension RomDatabase {
             }
         }
 
+        for url in files where url.lastPathComponent.hasSuffix(".recovered.svs") {
+            guard let recovered = Self.recoveredUpload(at: url, in: realm),
+                  !saveStatesToAdd.contains(where: { $0.id == recovered.id }) else { continue }
+            saveStatesToAdd.append(recovered)
+        }
+
         // Batch write all save states to Realm
         if !saveStatesToAdd.isEmpty {
             do {
@@ -297,6 +335,12 @@ public extension RomDatabase {
             }
             for url in directoryContents {
                 let file = url.lastPathComponent.lowercased()
+                if file.hasSuffix(".recovered.svs") {
+                    if let recovered = Self.recoveredUpload(at: url, in: realm) {
+                        try realm.write { realm.add(recovered) }
+                    }
+                    continue
+                }
                 // Skip 0-byte / empty orphans — importing them creates a broken
                 // save-state entry that fails on load (matches the loader's non-empty guard).
                 let fileSize = ((try? fileManager.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0

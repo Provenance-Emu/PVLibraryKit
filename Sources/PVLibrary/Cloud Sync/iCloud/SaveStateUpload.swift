@@ -72,9 +72,9 @@ enum SaveStateUpload {
             if isPending, moveExclusively(pending, to: original) {
                 ILOG("Recovered interrupted save cleanup for \(original.lastPathComponent)")
             } else if !isPending || FileVersion(original) != nil {
-                // The game-specific orphan scan imports .svs files. Keep the old
-                // version playable without ever reclaiming the newer save's slot.
-                let recovered = directory.appendingPathComponent("Recovered-\(token).svs")
+                // Keep the original filename and token for database recovery, even
+                // if the process quits between this move and the next Realm write.
+                let recovered = candidate.appendingPathExtension("recovered.svs")
                 if moveExclusively(pending, to: recovered) {
                     ILOG("Recovered the earlier save at \(recovered.path)")
                 }

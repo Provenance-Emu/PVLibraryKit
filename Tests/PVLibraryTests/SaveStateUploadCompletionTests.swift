@@ -1,4 +1,6 @@
 import Foundation
+import PVRealm
+import RealmSwift
 @testable import PVLibrary
 import RxSwift
 import Testing
@@ -150,8 +152,7 @@ struct SaveStateUploadCompletionTests {
         try Data([2]).write(to: pending)
         SaveStateUpload.recoverInterruptedCleanup(in: directory)
         #expect(try Data(contentsOf: save) == Data([1]))
-        let token = pending.deletingPathExtension().pathExtension
-        let retained = directory.appendingPathComponent("Recovered-\(token).svs")
+        let retained = pending.deletingPathExtension().appendingPathExtension("recovered.svs")
         #expect(try Data(contentsOf: retained) == Data([2]))
         try await SaveStateUpload.perform(.empty(), localFile: save, deleteAfterUpload: { true })
         SaveStateUpload.recoverInterruptedCleanup(in: directory)
@@ -181,5 +182,42 @@ struct SaveStateUploadCompletionTests {
         #expect(recovered.pathExtension == "svs")
         #expect(recovered.lastPathComponent != save.lastPathComponent)
         #expect(try Data(contentsOf: recovered) == Data([2]))
+    }
+
+    @Test
+    func recoveredCopyUsesSlotMetadataAndRegistersOnlyOnce() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let save = directory.appendingPathComponent("slot.svs")
+        let pending = SaveStateUpload.pendingFile(for: save)
+        try Data([1]).write(to: pending)
+        try Data([2]).write(to: save)
+        SaveStateUpload.recoverInterruptedCleanup(in: directory)
+        let copy = pending.deletingPathExtension().appendingPathExtension("recovered.svs")
+        let realm = try Realm(configuration: Realm.Configuration(inMemoryIdentifier: UUID().uuidString))
+        let game = PVGame()
+        game.md5Hash = "game"
+        let core = PVCore()
+        core.identifier = "test-core"
+        try realm.write {
+            realm.add(game)
+            realm.add(core)
+        }
+        #expect(RomDatabase.recoveredUpload(at: copy, in: realm) == nil)
+        let metadata = """
+        {"id":"slot","date":1,"game":{"md5":"game","systemIdentifier":"system","title":"Game"},
+         "core":{"identifier":"test-core","project":{"version":"1","name":"Core"}},
+         "file":{"md5":"hash","fileName":"slot.svs","size":1}}
+        """
+        try Data(metadata.utf8).write(to: save.appendingPathExtension("json"))
+        let recovered = try #require(RomDatabase.recoveredUpload(at: copy, in: realm))
+        try realm.write { realm.add(recovered) }
+        #expect(recovered.id != "slot")
+        #expect(recovered.game?.md5Hash == "game")
+        #expect(recovered.core?.identifier == "test-core")
+        #expect(recovered.cloudRecordID == nil)
+        #expect(RomDatabase.recoveredUpload(at: copy, in: realm) == nil)
+        #expect(try Data(contentsOf: save) == Data([2]))
     }
 }
