@@ -142,7 +142,7 @@ public final class BackupManager: @unchecked Sendable {
 
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory
-            .appendingPathComponent("PVBackup_\(Int(Date().timeIntervalSince1970))", isDirectory: true)
+            .appendingPathComponent("PVBackup_\(UUID().uuidString)", isDirectory: true)
 
         do {
             try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -322,7 +322,7 @@ public final class BackupManager: @unchecked Sendable {
         dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let timestamp = dateFormatter.string(from: Date())
         let zipURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Provenance_Backup_\(timestamp).pvbackup")
+            .appendingPathComponent("Provenance_Backup_\(timestamp)_\(UUID().uuidString).pvbackup")
 
         do {
             try ArchiveManager.shared.createZipArchive(at: zipURL, from: directory)
