@@ -84,8 +84,31 @@ final class CloudKitDownloadQueueTests: XCTestCase {
         let queue = CloudKitDownloadQueue(progressTracker: tracker) { requests.append($0.title) }
         try await enqueue(queue, "A")
         try await enqueue(queue, "B", onDemand: true)
+        XCTAssertTrue(tracker.isActive)
+        XCTAssertFalse(tracker.currentOperation.isEmpty)
         try await waitUntil { requests == ["B"] }
         XCTAssertEqual(queue.queueCount, 1)
         queue.cancelAllDownloads()
+    }
+
+    @MainActor
+    func testRetryWaitsForCanceledWriterToFinish() async throws {
+        let tracker = SyncProgressTracker()
+        tracker.databaseSynced = true
+        var calls = 0
+        var finishing: CheckedContinuation<Void, Never>?
+        let queue = CloudKitDownloadQueue(progressTracker: tracker) { _ in
+            calls += 1
+            if calls == 1 { await withCheckedContinuation { finishing = $0 } }
+        }
+        try await enqueue(queue, "A")
+        try await waitUntil { finishing != nil }
+        queue.cancelDownload(md5: "A")
+        queue.retryDownload(md5: "A")
+        XCTAssertEqual(queue.queueCount, 1)
+        XCTAssertEqual(queue.activeCount, 0)
+        finishing?.resume()
+        try await waitUntil { calls == 2 && queue.activeCount == 0 }
+        XCTAssertEqual(queue.failedCount, 0)
     }
 }

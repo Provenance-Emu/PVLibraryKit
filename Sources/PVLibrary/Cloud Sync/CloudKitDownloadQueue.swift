@@ -33,6 +33,7 @@ public class CloudKitDownloadQueue: ObservableObject {
     private let download: (@MainActor (SyncProgressTracker.QueuedDownload) async throws -> Void)?
     private let maxConcurrentDownloads: Int
     private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
+    private var onDemandKeys = Set<String>()
     private var cancellables = Set<AnyCancellable>()
 
     /// Active reasons the service is paused (PausableService conformance)
@@ -160,53 +161,56 @@ public class CloudKitDownloadQueue: ObservableObject {
             )
         }
 
-        if onDemand, case .rom = kind, activePauseReasons.isEmpty {
-            startIndividualDownload(kind: kind)
-        } else {
-            startProcessingQueue()
+        if onDemand, case .rom = kind, progressTracker.queuedDownloads.contains(where: { $0.kind == kind }) {
+            onDemandKeys.insert(kind.identifier)
         }
+        startProcessingQueue()
     }
 
     /// The tracker removes the item as it moves to active. Selection must not dequeue it first.
     private func startProcessingQueue() {
-        guard progressTracker.databaseSynced, activePauseReasons.isEmpty else { return }
+        guard activePauseReasons.isEmpty else { return }
         if case .paused = progressTracker.downloadQueueStatus { return }
-        while activeDownloadTasks.count < maxConcurrentDownloads,
-              let next = progressTracker.queuedDownloads.first {
+        while let next = progressTracker.queuedDownloads.first(where: { item in
+            guard activeDownloadTasks[item.identifier] == nil else { return false }
+            return onDemandKeys.contains(item.identifier)
+                || (progressTracker.databaseSynced && activeDownloadTasks.count < maxConcurrentDownloads)
+        }) {
+            guard let item = progressTracker.startDownload(kind: next.kind) else { break }
             if activeDownloadTasks.isEmpty {
                 progressTracker.startTracking(operation: "Processing Download Queue")
             }
-            guard startIndividualDownload(kind: next.kind) else { break }
+            onDemandKeys.remove(item.identifier)
+            startIndividualDownload(item)
         }
     }
 
-    @discardableResult
-    private func startIndividualDownload(kind: SyncProgressTracker.DownloadKind) -> Bool {
-        let key = kind.identifier
-        guard activeDownloadTasks[key] == nil,
-              let item = progressTracker.startDownload(kind: kind) else { return false }
-
+    private func startIndividualDownload(_ item: SyncProgressTracker.QueuedDownload) {
+        let key = item.identifier
+        let kind = item.kind
         activeDownloadTasks[key] = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            guard let self else { return }
+            // Keep the key until CloudKit and any file writes have actually returned.
+            // A retry can queue during cancellation, but cannot run alongside the old writer.
+            defer {
+                activeDownloadTasks[key] = nil
+                startProcessingQueue()
+            }
+            guard !Task.isCancelled else { return }
             do {
                 if let download {
                     try await download(item)
                 } else {
                     try await executeDownload(item)
                 }
-                // Cancellation removes this task synchronously. A retry may already own its key.
                 guard !Task.isCancelled else { return }
-                activeDownloadTasks[key] = nil
                 progressTracker.completeDownload(kind: kind)
             } catch {
                 guard !Task.isCancelled else { return }
-                activeDownloadTasks[key] = nil
                 let failure = error as? CloudSyncError ?? .genericError(error.localizedDescription)
                 progressTracker.failDownload(kind: kind, error: failure)
             }
-            startProcessingQueue()
         }
-        return true
     }
 
     /// Execute the actual download
@@ -223,7 +227,8 @@ public class CloudKitDownloadQueue: ObservableObject {
             let progressTask = Task { [progressTracker] in
                 let start = Date()
                 let duration = max(TimeInterval(download.fileSize) / 1_000_000, 10)
-                while !Task.isCancelled && progressTracker.activeDownloads.contains(where: { $0.kind == download.kind }) {
+                while !Task.isCancelled,
+                      progressTracker.activeDownloads.contains(where: { $0.kind == download.kind }) {
                     let fraction = min(0.95, Date().timeIntervalSince(start) / duration)
                     let bytes = Int64(Double(download.fileSize) * fraction)
                     progressTracker.updateDownloadProgress(kind: download.kind, bytesDownloaded: bytes)
@@ -248,7 +253,7 @@ public class CloudKitDownloadQueue: ObservableObject {
             guard let saveState = frozenSaveState else {
                 throw CloudSyncError.genericError("Save state not found for recordID \(recordID)")
             }
-            try await saveStateSyncer.downloadSaveState(for: saveState, isUserInitiated: true).toAsync()
+            try await saveStateSyncer.performSaveDownload(for: saveState, isUserInitiated: true)
 
         }
         try Task.checkCancellation()
@@ -266,7 +271,8 @@ public class CloudKitDownloadQueue: ObservableObject {
     }
 
     private func cancel(_ kind: SyncProgressTracker.DownloadKind) {
-        if let task = activeDownloadTasks.removeValue(forKey: kind.identifier) {
+        onDemandKeys.remove(kind.identifier)
+        if let task = activeDownloadTasks[kind.identifier], !task.isCancelled {
             task.cancel()
             progressTracker.failDownload(kind: kind, error: .downloadCancelled)
             startProcessingQueue()
@@ -280,7 +286,7 @@ public class CloudKitDownloadQueue: ObservableObject {
         for (_, task) in activeDownloadTasks {
             task.cancel()
         }
-        activeDownloadTasks.removeAll()
+        onDemandKeys.removeAll()
 
         // Clear queue
         progressTracker.cancelAllDownloads()

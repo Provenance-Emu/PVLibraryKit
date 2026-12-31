@@ -694,39 +694,44 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
 
             /// Fetch from a specific database, returning nil for "not found" errors.
             func fetchFrom(_ db: CKDatabase) async throws -> CKRecord? {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKRecord?, Error>) in
-                    let op = CKFetchRecordsOperation(recordIDs: [recordID])
-                    op.desiredKeys = desiredKeys
-                    op.perRecordProgressBlock = makeProgressBlock()
+                try Task.checkCancellation()
+                let operation = CKFetchRecordsOperation(recordIDs: [recordID])
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKRecord?, Error>) in
+                        operation.desiredKeys = desiredKeys
+                        operation.perRecordProgressBlock = makeProgressBlock()
 
-                    var fetched: CKRecord?
-                    op.perRecordResultBlock = { _, result in
-                        if case let .success(r) = result { fetched = r }
-                    }
-
-                    op.fetchRecordsCompletionBlock = { _, error in
-                        if let error = error as? CKError {
-                            if error.code == .unknownItem {
-                                continuation.resume(returning: nil)
-                            } else if error.code == .partialFailure,
-                                      let partialErrors = error.partialErrorsByItemID,
-                                      partialErrors.count == 1,
-                                      let (_, partialError) = partialErrors.first,
-                                      let partialCKError = partialError as? CKError,
-                                      partialCKError.code == .unknownItem {
-                                continuation.resume(returning: nil)
-                            } else {
-                                continuation.resume(throwing: CloudSyncError.cloudKitError(error))
-                            }
-                        } else if let error = error {
-                            continuation.resume(throwing: CloudSyncError.cloudKitError(error))
-                        } else {
-                            continuation.resume(returning: fetched)
+                        var fetched: CKRecord?
+                        operation.perRecordResultBlock = { _, result in
+                            if case let .success(record) = result { fetched = record }
                         }
-                    }
 
-                    op.qualityOfService = .userInitiated
-                    db.add(op)
+                        operation.fetchRecordsCompletionBlock = { _, error in
+                            if let error = error as? CKError {
+                                if error.code == .unknownItem {
+                                    continuation.resume(returning: nil)
+                                } else if error.code == .partialFailure,
+                                          let partialErrors = error.partialErrorsByItemID,
+                                          partialErrors.count == 1,
+                                          let (_, partialError) = partialErrors.first,
+                                          let partialCKError = partialError as? CKError,
+                                          partialCKError.code == .unknownItem {
+                                    continuation.resume(returning: nil)
+                                } else {
+                                    continuation.resume(throwing: CloudSyncError.cloudKitError(error))
+                                }
+                            } else if let error = error {
+                                continuation.resume(throwing: CloudSyncError.cloudKitError(error))
+                            } else {
+                                continuation.resume(returning: fetched)
+                            }
+                        }
+
+                        operation.qualityOfService = .userInitiated
+                        db.add(operation)
+                    }
+                } onCancel: {
+                    operation.cancel()
                 }
             }
 
@@ -1571,6 +1576,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
                 progressHandler?(progress * 0.8, status)
             }
         ) else {
+            try Task.checkCancellation()
             CloudSyncManager.syncLog.event(.download, item: "rom/\(md5)", status: .notFound, detail: "record not in CloudKit")
             // Check local state and update if needed
             if let localGame = RomDatabase.sharedInstance.game(withMD5: md5), localGame.isDownloaded {
@@ -1625,6 +1631,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
             }
         }
 
+        try Task.checkCancellation()
         progressHandler?(0.85, "Processing file...")
 
         // 4. Handle File Placement (Direct Copy or Unzip using ZipArchive)
