@@ -71,7 +71,6 @@ public class PVFile: Object, LocalFileProvider, Codable, DomainConvertibleType {
 
 public extension PVFile {
 
-    nonisolated(unsafe)
     internal(set) var relativeRoot: RelativeRoot {
         get {
             return RelativeRoot(rawValue: _relativeRoot)!
@@ -459,39 +458,20 @@ public extension PVFile {
 
     var size: UInt64 {
         get {
-            // If we have a recent cache (within last minute), use it
-            if let lastCheck = lastSizeCheck,
-               Date().timeIntervalSince(lastCheck) < 60,
-               sizeCache > 0 {
-                return UInt64(sizeCache)
-            }
+            guard let source = sizeSource else { return 0 }
+            if case .cached(let bytes) = source { return bytes }
+            guard let fileSize = source.bytes else { return 0 }
 
-            guard let url = url else { return 0 }
-            // Otherwise check the file system
-            let path = url.path
-            guard FileManager.default.fileExists(atPath: path) else {
-                ELOG("No file at path: \(path)")
-                return 0
-            }
-
-            let fileSize: UInt64
-            if let attr = try? FileManager.default.attributesOfItem(atPath: path) as NSDictionary {
-                fileSize = attr.fileSize()
-
-                // Cache the size only if we're not frozen
-                if !self.isFrozen, let realm = self.realm, !realm.isInWriteTransaction {
-                    do {
-                        try realm.write {
-                            self.sizeCache = Int(fileSize)
-                            self.lastSizeCheck = Date()
-                        }
-                    } catch {
-                        ELOG("Failed to update size cache: \(error)")
+            // Cache the size only if we're not frozen
+            if !self.isFrozen, let realm = self.realm, !realm.isInWriteTransaction {
+                do {
+                    try realm.write {
+                        self.sizeCache = Int(fileSize)
+                        self.lastSizeCheck = Date()
                     }
+                } catch {
+                    ELOG("Failed to update size cache: \(error)")
                 }
-            } else {
-                ELOG("No attributesOfItem at path: \(path)")
-                fileSize = 0
             }
 
             return fileSize
@@ -508,7 +488,6 @@ public extension PVFile {
         return url?.pathExtension ?? ""
     }}
 
-    nonisolated(unsafe)
     var fileName: String {get {
         return url?.lastPathComponent ?? ""
     }}
@@ -523,4 +502,33 @@ public extension PVFile {
     var fileNameWithoutExtension: String {get {
         return url?.deletingPathExtension().lastPathComponent ?? ""
     }}
+}
+
+extension PVFile {
+    enum SizeSource: Sendable {
+        case cached(UInt64)
+        case file(URL)
+
+        var bytes: UInt64? {
+            switch self {
+            case .cached(let bytes):
+                return bytes
+            case .file(let url):
+                do {
+                    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                    return (attributes[.size] as? NSNumber)?.uint64Value
+                } catch {
+                    ELOG("Failed to read file size at \(url.path): \(error)")
+                    return nil
+                }
+            }
+        }
+    }
+
+    var sizeSource: SizeSource? {
+        if let lastSizeCheck, Date().timeIntervalSince(lastSizeCheck) < 60, sizeCache > 0 {
+            return .cached(UInt64(sizeCache))
+        }
+        return url.map(SizeSource.file)
+    }
 }
