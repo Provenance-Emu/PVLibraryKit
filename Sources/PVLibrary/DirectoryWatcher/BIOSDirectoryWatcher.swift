@@ -90,6 +90,9 @@ public final class BIOSWatcher: ObservableObject {
         directoryWatchingTask?.cancel()
         directoryWatchingTask = Task {
             ILOG("Starting BIOS file watching task")
+            // Startup may replace the database with a staged backup. The initial
+            // scan covers files added while that restore was in progress.
+            guard await Self.waitForDatabase() else { return }
             // Perform initial scan
             await scanForBIOSFiles()
             // Then start watching for changes
@@ -118,6 +121,26 @@ public final class BIOSWatcher: ObservableObject {
                 ELOG("Failed to create BIOS directory for system \(system.rawValue): \(error)")
             }
         }
+    }
+
+    /// Observe before checking readiness so initialization cannot race registration.
+    static func waitForDatabase(
+        center: NotificationCenter = .default,
+        isReady: @Sendable () -> Bool = { RomDatabase.databaseInitialized }
+    ) async -> Bool {
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = center.addObserver(forName: .RomDatabaseInitialized, object: nil, queue: nil) { _ in
+            continuation.yield()
+        }
+        defer {
+            center.removeObserver(observer)
+            continuation.finish()
+        }
+        if isReady() { return !Task.isCancelled }
+        for await _ in events {
+            if isReady() { return !Task.isCancelled }
+        }
+        return false
     }
 
     /// Scans for BIOS files and updates database entries
@@ -207,6 +230,8 @@ public final class BIOSWatcher: ObservableObject {
 
     /// Process a collection of potential BIOS files
     public func processBIOSFiles(_ files: [URL]) async {
+        // Early manual scans are covered by the watcher after startup.
+        guard RomDatabase.databaseInitialized else { return }
         let names = await Self.missingNames()
         let matches = Self.matches(files, missing: names)
         guard !matches.isEmpty, !Task.isCancelled else { return }
@@ -371,6 +396,7 @@ public final class BIOSWatcher: ObservableObject {
     }
 
     public func checkBIOSFile(at path: URL) async -> Bool {
+        guard await Self.waitForDatabase() else { return false }
         ILOG("Checking BIOS file: \(path.path(percentEncoded: false))")
 
         let isPathInImportsFolder = path.path.starts(with: Paths.romsImportPath.path)
