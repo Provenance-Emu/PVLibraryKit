@@ -37,4 +37,15 @@ final class InitialSyncProgressTests: XCTestCase {
         await source.publishBatch()
         await fulfillment(of: [done], timeout: 5)
     }
+
+    func testDeletedBIOSDoesNotLeaveProgressIncomplete() {
+        var progress = CloudKitInitialSyncProgress()
+        progress.biosTotal = 2
+        progress.biosCompleted = 1
+        progress.excludePendingBIOS()
+        XCTAssertEqual(progress.biosTotal, 1)
+        XCTAssertEqual(progress.overallProgress, 1)
+        progress.excludePendingBIOS()
+        XCTAssertEqual(progress.biosTotal, progress.biosCompleted)
+    }
 }

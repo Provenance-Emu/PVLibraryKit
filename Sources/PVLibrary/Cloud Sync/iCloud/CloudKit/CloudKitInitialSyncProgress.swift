@@ -47,6 +47,11 @@ public struct CloudKitInitialSyncProgress: Sendable {
     /// Whether the sync is complete
     public var isComplete: Bool = false
 
+    /// A pending BIOS entry can disappear during verification or have no local file to transfer.
+    mutating func excludePendingBIOS() {
+        biosTotal = max(biosCompleted, biosTotal - 1)
+    }
+
     /// Overall progress (0.0 - 1.0)
     public var overallProgress: Double {
         let total = Double(romsTotal + saveStatesTotal + biosTotal + batteryStatesTotal + screenshotsTotal + deltaSkinsTotal)

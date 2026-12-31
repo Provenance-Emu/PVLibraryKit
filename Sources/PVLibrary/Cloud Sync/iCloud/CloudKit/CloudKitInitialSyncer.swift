@@ -761,7 +761,11 @@ public actor CloudKitInitialSyncer {
             // Sync each BIOS file
             var syncedCount = 0
             for bios in biosFiles {
-                guard !bios.isInvalidated else { continue }
+                guard !bios.isInvalidated else {
+                    progress.excludePendingBIOS()
+                    await publish(progress)
+                    continue
+                }
                 let biosFilename = bios.file?.fileName ?? bios.expectedFilename
 
                 // Skip if already synced - ALWAYS verify the record has asset
@@ -774,6 +778,7 @@ public actor CloudKitInitialSyncer {
                            await verifyBIOSCloudAsset(recordID: sanitizedRecordID, filename: biosFilename) {
                             syncLog.event(.check, item: "bios/\(biosFilename)", status: .ok, detail: "found under sanitized ID")
                             try? await realm.asyncWrite {
+                                guard !bios.isInvalidated else { return }
                                 bios.cloudRecordID = sanitizedRecordID
                             }
                             progress.biosCompleted += 1
@@ -783,6 +788,7 @@ public actor CloudKitInitialSyncer {
                         }
                         syncLog.event(.check, item: "bios/\(biosFilename)", status: .notFound, detail: "asset missing, will re-upload")
                         try? await realm.asyncWrite {
+                            guard !bios.isInvalidated else { return }
                             bios.cloudRecordID = nil
                         }
                     } else {
@@ -795,18 +801,24 @@ public actor CloudKitInitialSyncer {
                 }
 
                 // Get BIOS file path
-                guard let fileURL = bios.file?.url else {
+                guard !bios.isInvalidated, let fileURL = bios.file?.url else {
                     syncLog.event(.skip, item: "bios/\(biosFilename)", status: .notFound, detail: "no PVFile reference")
+                    progress.excludePendingBIOS()
+                    await publish(progress)
                     continue
                 }
 
                 guard bios.system != nil else {
                     syncLog.event(.skip, item: "bios/\(biosFilename)", status: .failed, detail: "no system")
+                    progress.excludePendingBIOS()
+                    await publish(progress)
                     continue
                 }
                 // Check if file exists
                 guard FileManager.default.fileExists(atPath: fileURL.path) else {
                     syncLog.event(.skip, item: "bios/\(biosFilename)", status: .notFound, detail: "file missing on disk")
+                    progress.excludePendingBIOS()
+                    await publish(progress)
                     continue
                 }
 
