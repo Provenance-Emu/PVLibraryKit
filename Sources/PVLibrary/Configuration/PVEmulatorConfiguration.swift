@@ -420,25 +420,20 @@ public extension PVEmulatorConfiguration {
         let fileData = try Data(contentsOf: url)
         let md5Hash = fileData.md5
 
-        // First check if we have a known BIOS entry for this filename
+        guard let systemID = try await validateBIOSRecord(fileName: fileName, md5Hash: md5Hash) else { return }
+        let destination = biosPath(forSystemIdentifier: systemID).appendingPathComponent(fileName)
+        if url.path != destination.path {
+            try FileManager.default.moveItem(at: url, to: destination)
+        }
+    }
+
+    /// Resolve and insert on the Realm's actor. Only the directory identifier leaves it.
+    @MainActor
+    private static func validateBIOSRecord(fileName: String, md5Hash: String) async throws -> String? {
         let database = RomDatabase.sharedInstance
-        if let existingBIOS = database.object(ofType: PVBIOS.self, wherePrimaryKeyEquals: fileName) {
-            // Validate MD5
-            if existingBIOS.expectedMD5 != md5Hash {
-                throw BIOSError.invalidMD5Hash
-            }
-
-            // Move file to correct location if needed
-            if let system = existingBIOS.system {
-                let destinationPath = PVEmulatorConfiguration.biosPath(forSystemIdentifier: system.identifier)
-                    .appendingPathComponent(fileName)
-
-                if url.path != destinationPath.path {
-                    try FileManager.default.moveItem(at: url, to: destinationPath)
-                }
-            }
-
-            return // BIOS already exists and is valid
+        if let existing = database.object(ofType: PVBIOS.self, wherePrimaryKeyEquals: fileName) {
+            guard existing.expectedMD5 == md5Hash else { throw BIOSError.invalidMD5Hash }
+            return existing.system?.identifier
         }
 
         // If no existing entry, look for matching BIOS definition
@@ -465,9 +460,6 @@ public extension PVEmulatorConfiguration {
         try await database.addAsync(newBIOS)
         RomDatabase.reloadBIOSCache()
 
-        // Move file to correct system BIOS directory
-        let destinationPath = PVEmulatorConfiguration.biosPath(forSystemIdentifier: system.identifier)
-            .appendingPathComponent(fileName)
-        try FileManager.default.moveItem(at: url, to: destinationPath)
+        return system.identifier
     }
 }
