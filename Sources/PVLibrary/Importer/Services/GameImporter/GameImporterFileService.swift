@@ -267,11 +267,11 @@ class GameImporterFileService : GameImporterFileServicing {
         }
 
         //this might not be needed...
-        guard await !queueItem.systems.isEmpty else {
+        guard !queueItem.systems.isEmpty else {
             throw GameImporterError.noSystemMatched
         }
 
-        guard let targetSystem = await queueItem.targetSystem() else {
+        guard let targetSystem = queueItem.targetSystem() else {
             throw GameImporterError.systemNotDetermined
         }
 
