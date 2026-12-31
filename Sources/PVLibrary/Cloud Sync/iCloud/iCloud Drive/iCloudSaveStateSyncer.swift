@@ -189,14 +189,25 @@ class iCloudSaveStateSyncer: iCloudContainerSyncer {
                     continue
                 }
                 let romsDatastore = try await RomsDatastore()
-                guard let existing: PVSaveState = await romsDatastore.findSaveState(forPrimaryKey: save.id)
-                else {
-                    CloudSyncManager.syncLog.event(.sync, item: "savestates/\(json.lastPathComponent)", status: .inProgress, detail: "Saves: processing: save #(\(processedCount)) \(json)")
-                    await storeNewSave(save, romsDatastore, json)
-                    continue
+                do {
+                    switch try await romsDatastore.importSave(save) {
+                    case .inserted:
+                        if await status.value == .initialUpload {
+                            await initiallyProcessedFiles.insert(json)
+                        }
+                        CloudSyncManager.syncLog.event(.sync, item: "savestates/\(json.lastPathComponent)", status: .ok,
+                                                       detail: "Added save #\(processedCount) \(json)")
+                    case .repaired:
+                        CloudSyncManager.syncLog.event(.sync, item: "savestates/\(json.lastPathComponent)", status: .ok,
+                                                       detail: "Updated game for save #\(processedCount) \(json)")
+                    case .unchanged:
+                        break
+                    }
+                } catch {
+                    await errorHandler.handleError(error, file: json)
+                    CloudSyncManager.syncLog.event(.error, item: "savestates/\(json.lastPathComponent)", status: .failed,
+                                                   detail: "Failed to import \(json): \(error)")
                 }
-                await updateExistingSave(existing, romsDatastore, save, json, processedCount)
-
             } catch {
                 await errorHandler.handleError(error, file: json)
                 CloudSyncManager.syncLog.event(.error, item: "savestates/\(json.lastPathComponent)", status: .failed, detail: "Decode error on \(json): \(error)")
@@ -206,32 +217,5 @@ class iCloudSaveStateSyncer: iCloudContainerSyncer {
         await processingState.set(value: .idle)
         await removeSavesDeletedWhileApplicationClosed()
         notificationCenter.post(Notification(name: .SavesFinishedImporting))
-    }
-
-    func updateExistingSave(_ existing: PVSaveState, _ romsDatastore: RomsDatastore, _ save: SaveState, _ json: URL, _ processedCount: Int) async {
-        guard let game = await romsDatastore.findGame(md5: save.game.md5Hash, forSave: existing)
-        else {
-            return
-        }
-        CloudSyncManager.syncLog.event(.sync, item: "savestates/\(json.lastPathComponent)", status: .inProgress, detail: "Saves: updating: save #(\(processedCount)) \(json)")
-        do {
-            try await romsDatastore.update(existingSave: existing, with: game)
-        } catch {
-            await errorHandler.handleError(error, file: json)
-            CloudSyncManager.syncLog.event(.error, item: "savestates/\(json.lastPathComponent)", status: .failed, detail: "Failed to update game \(json): \(error)")
-        }
-    }
-
-    func storeNewSave(_ save: SaveState, _ romsDatastore: RomsDatastore, _ json: URL) async {
-        do {
-            try await romsDatastore.create(newSave: save)
-            if await status.value == .initialUpload {
-                await initiallyProcessedFiles.insert(json)
-            }
-        } catch {
-            await errorHandler.handleError(error, file: json)
-            CloudSyncManager.syncLog.event(.error, item: "savestates/\(json.lastPathComponent)", status: .failed, detail: "error adding new save \(json): \(error)")
-        }
-        CloudSyncManager.syncLog.event(.sync, item: "savestates/\(json.lastPathComponent)", status: .ok, detail: "Added new save \(json)")
     }
 }
