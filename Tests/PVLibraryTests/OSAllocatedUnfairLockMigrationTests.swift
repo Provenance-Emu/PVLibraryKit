@@ -20,10 +20,10 @@ import os
 // MARK: - Helpers
 // ---------------------------------------------------------------------------
 
-/// A minimal reimplementation of the OSAllocatedUnfairLock<Void> pattern used
+/// A minimal reimplementation of the OSAllocatedUnfairLock<Int> pattern used
 /// throughout PVLibrary so that the tests exercise the same idiom without
 /// depending on internal (non-public) types.
-private final class ThreadSafeCounter: @unchecked Sendable {
+private final class ThreadSafeCounter: Sendable {
     private let lock = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     /// Atomically increment by one and return the new value.
@@ -129,6 +129,26 @@ struct OSAllocatedUnfairLockMigrationTests {
     // MARK: Void-state lock (guard-only usage)
 
     /// `OSAllocatedUnfairLock<Void>` should protect side-effectful operations.
+    @Test("Void-state lock serializes side effects")
+    func voidStateLockSerializesSideEffects() async {
+        let lock = OSAllocatedUnfairLock<Void>()
+        let counter = ThreadSafeCounter()
+        await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<200 {
+                group.addTask {
+                    // Both counter accesses are safe independently. The outer lock
+                    // keeps another worker from incrementing between the two calls.
+                    lock.withLock {
+                        let previous = counter.value
+                        return counter.increment() == previous + 1
+                    }
+                }
+            }
+            for await serialized in group { #expect(serialized) }
+        }
+        #expect(counter.value == 200)
+    }
+
     @Test("Lock serializes concurrent array appends")
     func lockSerializesConcurrentAppends() async {
         let lock = OSAllocatedUnfairLock(initialState: [Int]())
@@ -187,7 +207,7 @@ struct OSAllocatedUnfairLockMigrationTests {
 
     // MARK: Cache-pattern (sizeCache equivalent)
 
-    /// Verify that a dictionary protected by OSAllocatedUnfairLock<Void> is safe
+    /// Verify that a dictionary held in the lock state is safe
     /// under concurrent reads and writes — analogous to PVSaveState.sizeCache.
     @Test("Cache dictionary is safe under concurrent read/write")
     func cacheDictionaryIsSafeUnderConcurrentAccess() async {
