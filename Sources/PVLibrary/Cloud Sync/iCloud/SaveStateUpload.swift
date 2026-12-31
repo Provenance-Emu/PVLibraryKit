@@ -20,7 +20,7 @@ enum SaveStateUpload {
     /// A writer can then replace the slot without its new file being deleted.
     static func removeUnchangedFile(_ localFile: URL, matching original: FileVersion) {
         guard !Task.isCancelled else { return }
-        let staged = localFile.appendingPathExtension(cleanupExtension)
+        let staged = pendingFile(for: localFile)
         guard moveExclusively(localFile, to: staged) else { return }
         if !Task.isCancelled, FileVersion(staged) == original {
             do {
@@ -38,17 +38,29 @@ enum SaveStateUpload {
         }
     }
 
-    static let cleanupExtension = "pv-upload-pending"
+    private static let cleanupExtension = "pv-upload-pending"
+
+    static func pendingFile(for save: URL) -> URL {
+        save.appendingPathExtension(UUID().uuidString).appendingPathExtension(cleanupExtension)
+    }
 
     /// A process exit during cleanup must leave a recoverable save, even offline.
     /// The exclusive rename also protects a newer save already occupying the slot.
     static func recoverInterruptedCleanup(in directory: URL) {
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         for pending in files where pending.pathExtension == cleanupExtension {
-            let original = pending.deletingPathExtension()
-            guard FileVersion(pending) != nil, !original.pathExtension.isEmpty else { continue }
+            let candidate = pending.deletingPathExtension()
+            guard UUID(uuidString: candidate.pathExtension) != nil, FileVersion(pending) != nil else { continue }
+            let original = candidate.deletingPathExtension()
             if moveExclusively(pending, to: original) {
                 ILOG("Recovered interrupted save cleanup for \(original.lastPathComponent)")
+            } else if FileVersion(original) != nil {
+                // Keep the interrupted copy separately. It must not take over the
+                // slot after a newer save has been successfully offloaded.
+                let retained = candidate.appendingPathExtension("pv-upload-retained")
+                if moveExclusively(pending, to: retained) {
+                    ILOG("Kept the earlier save at \(retained.path)")
+                }
             }
         }
     }

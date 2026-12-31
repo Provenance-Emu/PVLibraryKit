@@ -705,6 +705,10 @@ public actor CloudKitInitialSyncer {
                     await publish(progress)
                 } catch CloudSyncError.pausedForEmulation {
                     _ = await CloudKitUploadQueueActor.shared.enqueueSaveStateUpload(saveStateID: saveState.id, gameTitle: saveState.game?.title ?? saveState.id)
+                    // Initial processing is finished for this row. The queue owns
+                    // upload progress, so this is not an increment to syncedCount.
+                    progress.saveStatesCompleted += 1
+                    await publish(progress)
                 } catch {
                     syncLog.event(.upload, item: "save/\(saveState.id)", status: .failed, detail: error.localizedDescription)
 
