@@ -139,10 +139,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
     private var integrityAuditTask: Task<Void, Never>?
     private var metadataBootstrapTask: Task<Void, Never>?
     /// Track active async tasks so they can be cancelled on emulation pause.
-    /// Protected by `activeTasksLock` via `withLock`.
-    private var activeSyncTasks: [Task<Void, Never>] = []
-    /// Thread-safe guard for `activeSyncTasks`. Uses `OSAllocatedUnfairLock` (iOS 16+).
-    private let activeTasksLock = OSAllocatedUnfairLock<Void>()
+    private let activeSyncTasks = OSAllocatedUnfairLock(initialState: [Task<Void, Never>]())
 
     /// Throttle for status updates to prevent flooding the UI
     private var lastStatusUpdate: Date = .distantPast
@@ -254,15 +251,11 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
 
     // MARK: - Task Tracking
 
-    private func trackSyncTask(_ task: Task<Void, Never>) {
-        activeTasksLock.withLock { activeSyncTasks.append(task) }
-    }
-
-    private func cancelAllActiveSyncTasks() {
-        let tasks = activeTasksLock.withLock {
-            let tasks = activeSyncTasks
-            activeSyncTasks.removeAll()
-            return tasks
+    private static func cancelSyncTasks(in active: OSAllocatedUnfairLock<[Task<Void, Never>]>) {
+        let tasks = active.withLock {
+            let pending = $0
+            $0.removeAll()
+            return pending
         }
         tasks.forEach { $0.cancel() }
     }
@@ -274,13 +267,13 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
             let task = Task {
                 let pausedForEmulation = await MainActor.run(body: { self.isPausedForEmulation })
                 if Task.isCancelled || pausedForEmulation { return }
-                await BackgroundActivity.run("CloudSync metadata", onExpiration: { [weak self] in
-                    self?.cancelAllActiveSyncTasks()
+                await BackgroundActivity.run("CloudSync metadata", onExpiration: { [active = self.activeSyncTasks] in
+                    CloudSyncManager.cancelSyncTasks(in: active)
                 }) {
                     await work()
                 }
             }
-            self.trackSyncTask(task)
+            self.activeSyncTasks.withLock { $0.append(task) }
         }
         metadataQueue.addOperation(op)
     }
@@ -953,7 +946,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
 
         if successCount > 0 {
             // Post batch notification
-            await MainActor.run {
+            await MainActor.run { [successCount] in
                 NotificationCenter.default.post(
                     name: .PVGameArtworkDidUpdate,
                     object: nil,
@@ -1123,7 +1116,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
                 }
             }
 
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.integrityAuditTask = nil
             }
         }
@@ -1660,26 +1653,27 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         let foreground = UIApplication.willEnterForegroundNotification
         let background = UIApplication.didEnterBackgroundNotification
         #endif
+        let enteredForeground: @MainActor @Sendable () -> Void = { [weak self] in
+            #if !os(macOS)
+            self?.resume(reason: .appBackgrounded)
+            #endif
+            self?.requestAutomaticSync(.foreground)
+        }
         notificationTokens.append(
-            NotificationCenter.default.addObserver(forName: foreground, object: nil, queue: .main) { [weak self] _ in
-                guard let self = self else { return }
-                MainActor.assumeIsolated {
-                    #if !os(macOS)
-                    self.resume(reason: .appBackgrounded)
-                    #endif
-                    self.requestAutomaticSync(.foreground)
-                }
+            NotificationCenter.default.addObserver(forName: foreground, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { enteredForeground() }
             }
         )
 
         #if !os(macOS)
+        // Stop sync before iOS suspends us. Work already running holds a BackgroundActivity
+        // until it sees the cancel, protecting Realm commits in flight at suspension (0xDEAD10CC).
+        let enteredBackground: @MainActor @Sendable () -> Void = { [weak self] in
+            self?.pause(reason: .appBackgrounded)
+        }
         notificationTokens.append(
-            NotificationCenter.default.addObserver(forName: background, object: nil, queue: .main) { [weak self] _ in
-                // Stop sync before iOS suspends us: a Realm commit in flight at
-                // suspension gets the app killed (0xDEAD10CC). Work already
-                // running holds a BackgroundActivity until it sees the cancel.
-                guard let self else { return }
-                MainActor.assumeIsolated { self.pause(reason: .appBackgrounded) }
+            NotificationCenter.default.addObserver(forName: background, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { enteredBackground() }
             }
         )
         #endif
@@ -2342,7 +2336,7 @@ extension CloudSyncManager: PausableService {
         integrityAuditTask?.cancel()
         deferredAutomaticSync?.cancel()
         deferredAutomaticSync = nil
-        cancelAllActiveSyncTasks()
+        Self.cancelSyncTasks(in: activeSyncTasks)
 
         metadataQueue.isSuspended = true
         romsQueue.isSuspended = true
