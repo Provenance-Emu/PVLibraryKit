@@ -318,7 +318,10 @@ public final class ImportQueueItem: Identifiable, ObservableObject, Sendable {
 
     /// Preserve concurrent discoveries instead of performing a separate read and write of the array.
     func appendResolvedFile(_ url: URL) {
-        state.withLock { $0.resolvedAssociatedFileURLs.append(url) }
+        state.withLock {
+            guard !$0.resolvedAssociatedFileURLs.contains(url) else { return }
+            $0.resolvedAssociatedFileURLs.append(url)
+        }
     }
 
     /// Append a filename to `expectedAssociatedFileNames`, initialising the array on first use,
