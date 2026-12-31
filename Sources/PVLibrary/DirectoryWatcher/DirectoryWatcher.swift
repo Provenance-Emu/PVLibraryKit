@@ -1012,7 +1012,8 @@ fileprivate extension DirectoryWatcher {
                                     ],
                                     options: [.skipsHiddenFiles]
                                 ) {
-                                    for case let child as URL in enumerator {
+                                    while let item = enumerator.nextObject() {
+                                        guard let child = item as? URL else { continue }
                                         let resourceValues = try? child.resourceValues(forKeys: [
                                             .isRegularFileKey,
                                             .totalFileAllocatedSizeKey,

@@ -920,13 +920,13 @@ public class CloudKitBIOSSyncer: CloudKitSyncer, BIOSSyncing { // swiftlint:disa
 
             CloudSyncManager.syncLog.event(.download, item: "bios/\(info.expectedFilename)", status: .inProgress, detail: "Initiating download: recordID=\(recordID), systemID=\(info.systemIdentifier ?? "nil")")
 
-            await BIOSDownloadTracker.shared.begin(info.expectedFilename)
+            BIOSDownloadTracker.shared.begin(info.expectedFilename)
             do {
                 try await downloadBIOSFromCloudKit(recordID: recordID, filename: info.expectedFilename, systemIdentifier: info.systemIdentifier)
-                await BIOSDownloadTracker.shared.finish(info.expectedFilename, success: true)
+                BIOSDownloadTracker.shared.finish(info.expectedFilename, success: true)
                 CloudSyncManager.syncLog.event(.download, item: "bios/\(info.expectedFilename)", status: .ok, detail: "Successfully downloaded")
             } catch {
-                await BIOSDownloadTracker.shared.finish(info.expectedFilename, success: false)
+                BIOSDownloadTracker.shared.finish(info.expectedFilename, success: false)
                 CloudSyncManager.syncLog.event(.download, item: "bios/\(info.expectedFilename)", status: .failed, detail: "Failed to download BIOS: \(error.localizedDescription)")
                 if let ckError = error as? CKError {
                     CloudSyncManager.syncLog.event(.error, item: "bios/\(info.expectedFilename)", status: .failed, detail: "CKError code: \(ckError.code.rawValue), description: \(ckError.localizedDescription)")
@@ -1380,7 +1380,8 @@ public class CloudKitBIOSSyncer: CloudKitSyncer, BIOSSyncing { // swiftlint:disa
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
-            for case let fileURL as URL in enumerator {
+            while let item = enumerator.nextObject() {
+                guard let fileURL = item as? URL else { continue }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir),
                       !isDir.boolValue else { continue }
@@ -1481,25 +1482,31 @@ public class CloudKitBIOSSyncer: CloudKitSyncer, BIOSSyncing { // swiftlint:disa
         }
 
         // Check local BIOS entries against cloud
-        await MainActor.run {
+        let recordNames = Set(cloudRecords.map { $0.recordID.recordName })
+        let local = await MainActor.run {
+            var orphaned: [(recordID: String, filename: String)] = []
+            var localOnly: [(filename: String, path: String)] = []
             let realm = RomDatabase.sharedInstance.realm
             let allBIOS = realm.objects(PVBIOS.self)
 
             for bios in allBIOS {
                 if let cloudRecordID = bios.cloudRecordID, !cloudRecordID.isEmpty {
                     // Has cloud record ID - check if it's in our cloud records
-                    let found = cloudRecords.contains { $0.recordID.recordName == cloudRecordID }
+                    let found = recordNames.contains(cloudRecordID)
                     if !found {
-                        result.orphanedLocalRecords.append((recordID: cloudRecordID, filename: bios.expectedFilename))
+                        orphaned.append((recordID: cloudRecordID, filename: bios.expectedFilename))
                         CloudSyncManager.syncLog.event(.check, item: "bios/\(bios.expectedFilename)", status: .notFound, detail: "Orphaned local record - cloudRecordID \(cloudRecordID) not found in CloudKit")
                     }
-                } else if bios.file?.url != nil && FileManager.default.fileExists(atPath: bios.file!.url!.path) {
+                } else if let url = bios.file?.url, FileManager.default.fileExists(atPath: url.path) {
                     // Local file exists but no cloud record
-                    result.localOnlyFiles.append((filename: bios.expectedFilename, path: bios.file!.url!.path))
+                    localOnly.append((filename: bios.expectedFilename, path: url.path))
                     CloudSyncManager.syncLog.event(.check, item: "bios/\(bios.expectedFilename)", status: .exists, detail: "Local-only: exists locally but not in CloudKit")
                 }
             }
+            return (orphaned, localOnly)
         }
+        result.orphanedLocalRecords.append(contentsOf: local.0)
+        result.localOnlyFiles.append(contentsOf: local.1)
 
         // Log summary
         CloudSyncManager.syncLog.event(.check, item: "bios/audit", status: .ok, detail: "Audit complete: valid=\(result.validRecords.count), missingAssets=\(result.assetMissingRecords.count), noAsset=\(result.noAssetRecords.count), orphaned=\(result.orphanedLocalRecords.count), localOnly=\(result.localOnlyFiles.count)")
