@@ -47,6 +47,11 @@ public struct CloudKitInitialSyncProgress: Sendable {
     /// Whether the sync is complete
     public var isComplete: Bool = false
 
+    /// Exclude vanished files and the unprocessed tail of a yielded initial pass.
+    mutating func excludePendingSaves(_ count: Int = 1) {
+        saveStatesTotal = max(saveStatesCompleted, saveStatesTotal - count)
+    }
+
     /// A pending BIOS entry can disappear during verification or have no local file to transfer.
     mutating func excludePendingBIOS() {
         biosTotal = max(biosCompleted, biosTotal - 1)
