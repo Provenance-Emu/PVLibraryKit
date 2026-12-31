@@ -97,4 +97,43 @@ struct SaveStateUploadCompletionTests {
         #expect(await uploader.attempts == 2)
         #expect(await queue.getQueueStats().completed == 1)
     }
+
+    @Test
+    func replacementBetweenCheckAndCleanupIsRestored() throws {
+        let file = try makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = try #require(SaveStateUpload.FileVersion(file))
+        try Data([3, 4]).write(to: file, options: .atomic)
+        #expect(!original.matches(file))
+        SaveStateUpload.removeUnchangedFile(file, matching: original)
+        #expect(try Data(contentsOf: file) == Data([3, 4]))
+    }
+
+    @Test
+    func cancellationDisposesTheUnderlyingUploadAndRetainsTheFile() async throws {
+        let file = try makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (events, continuation) = AsyncStream.makeStream(of: String.self)
+        defer { continuation.finish() }
+        let request = Completable.create { observer in
+            SaveStateUpload.start {
+                continuation.yield("started")
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    observer(.completed)
+                } catch {
+                    continuation.yield("cancelled")
+                    observer(.error(error))
+                }
+                continuation.finish()
+            }
+        }
+        let upload = Task { try await SaveStateUpload.perform(request, localFile: file, deleteAfterUpload: { true }) }
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == "started")
+        upload.cancel()
+        await #expect(throws: CancellationError.self) { try await upload.value }
+        #expect(await iterator.next() == "cancelled")
+        #expect(try Data(contentsOf: file) == Data([1]))
+    }
 }

@@ -310,7 +310,8 @@ public actor CloudKitUploadQueueActor {
                 syncLog.event(.upload, item: "save/\(saveStateID)", status: .ok, detail: task.title)
             }
 
-            // Mark as completed
+            // A cancelled upload may still return from the provider.
+            guard activeUploads[task.id] != nil, !Task.isCancelled else { return }
             uploadStatuses[task.id] = .completed
             activeUploads.removeValue(forKey: task.id)
 
@@ -330,7 +331,7 @@ public actor CloudKitUploadQueueActor {
             }
             return
         } catch {
-            // Mark as failed
+            guard activeUploads[task.id] != nil, !Task.isCancelled else { return }
             uploadStatuses[task.id] = .failed(error)
             activeUploads.removeValue(forKey: task.id)
 

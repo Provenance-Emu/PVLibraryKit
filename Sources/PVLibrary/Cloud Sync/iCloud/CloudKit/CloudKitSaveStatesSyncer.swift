@@ -546,9 +546,10 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                 return Disposables.create()
             }
 
-            Task {
+            return SaveStateUpload.start {
                 do {
-                    let syncLog = CloudSyncManager.syncLog
+                    try Task.checkCancellation()
+                    guard let version = SaveStateUpload.FileVersion(localURL) else { throw CloudSyncError.invalidData }
                     // Yield for active gameplay AND for in-flight game launch — during
                     // launch the user is waiting on a ROM download and we don't want
                     // background save-state uploads competing for the CloudKit work
@@ -613,25 +614,37 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
 
                     // Save to CloudKit
                     let privateDatabase = self.container.privateCloudDatabase
+                    try Task.checkCancellation()
                     let savedRecord = try await privateDatabase.save(record)
+                    try Task.checkCancellation()
 
                     CloudSyncManager.syncLog.event(.upload, item: "save/\(filename)", status: .ok, detail: "record=\(savedRecord.recordID.recordName) game=\(gameIdentifier) system=\(game.systemIdentifier)")
 
                     // Update local save state with CloudKit metadata
-                    try await self.withRealm { realm in
+                    let committed = try await self.withRealm { realm in
                         try realm.write {
-                            guard let thawed = saveState.thaw() else {
-                                ELOG("Thaw of save state failed")
-                                return
+                            guard let thawed = saveState.thaw() else { return false }
+                            guard thawed.date == saveState.date, thawed.file?.url == localURL,
+                                  version.matches(localURL) else {
+                                // A changed slot must remain eligible for the next upload sweep.
+                                if thawed.lastUploadedDate == saveState.lastUploadedDate {
+                                    thawed.lastUploadedDate = nil
+                                }
+                                return false
                             }
                             thawed.cloudRecordID = savedRecord.recordID.recordName
                             thawed.lastUploadedDate = savedRecord.modificationDate ?? Date()
+                            return true
                         }
                     }
 
+                    try Task.checkCancellation()
+                    guard committed else { throw CloudSyncError.genericError("Save changed during upload") }
                     await self.insertUploadedFile(localURL)
                     DLOG("[SYNC] Save state upload complete: \(filename)")
                     observer(.completed)
+                } catch where Task.isCancelled {
+                    observer(.error(CancellationError()))
                 } catch let error as CKError {
                     CloudSyncManager.syncLog.event(.upload, item: "save/\(saveState.file?.fileName ?? saveState.id)", status: .failed, detail: "CKError \(error.code.rawValue): \(error.localizedDescription)")
                     if error.isRecoverableCloudKitError {
@@ -646,8 +659,6 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     observer(.error(error))
                 }
             }
-
-            return Disposables.create()
         }
     }
 
