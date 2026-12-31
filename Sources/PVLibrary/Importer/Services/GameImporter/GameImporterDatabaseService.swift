@@ -73,7 +73,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             return
         }
 
-        guard let targetSystem = await queueItem.targetSystem() else {
+        guard let targetSystem = queueItem.targetSystem() else {
             throw GameImporterError.systemNotDetermined
         }
 
@@ -435,114 +435,43 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             throw GameImporterError.romAlreadyExistsInDatabase
         }
 
-        var game:PVGame = game
-
-        /// Defer slow metadata lookup to background task - don't block import
-        if game.requiresSync {
-            DLOG("finishUpdateOrImport: Deferring getUpdatedGameInfo to background task for: \(game.romPath)")
-            let gameID = game.id
-            let lookupService = self.lookup
-            Task.detached(priority: .utility) {
-                do {
-                    // Step 1: Fetch game from Realm (sync)
-                    let frozenGame: PVGame? = try await RealmContext.withBackgroundRealm { realm in
-                        realm.object(ofType: PVGame.self, forPrimaryKey: gameID)?.freeze()
-                    }
-                    guard let frozenGame = frozenGame else {
-                        DLOG("finishUpdateOrImport: Game \(gameID) not found for deferred metadata update")
-                        return
-                    }
-
-                    // Step 2: Do async metadata lookup
-                    let tempService = GameImporterDatabaseService(lookup: lookupService, gameImporterFileService: GameImporterFileService())
-                    let updatedGame = try await tempService.getUpdatedGameInfo(
-                        for: frozenGame, forceRefresh: true, indexFileMD5: indexFileMD5)
-
-                    var finalGame = updatedGame
-                    if !updatedGame.originalArtworkURL.isEmpty && updatedGame.originalArtworkFile == nil {
-                        DLOG("finishUpdateOrImport: Metadata update found artwork URL, downloading for: \(updatedGame.romPath)")
-                        finalGame = await tempService.getArtwork(forGame: updatedGame)
-                    }
-
-                    // Step 3: Write back to Realm and mirror to SwiftData (epic #2510).
-                    let frozenForSwiftData: PVGame = try await RealmContext.withBackgroundRealm { realm in
-                        try realm.write {
-                            realm.add(finalGame, update: .modified)
-                        }
-                        return finalGame.isFrozen ? finalGame : finalGame.freeze()
-                    }
-                    await GameImporterSwiftDataBridge.shared?.saveGame(frozenForSwiftData)
-
-                    // Re-index in Spotlight with updated metadata/artwork (#2980)
-                    #if canImport(CoreSpotlight) && !os(tvOS)
-                    await tempService.indexGameInSpotlight(frozenForSwiftData)
-                    #endif
-                    DLOG("finishUpdateOrImport: Completed deferred getUpdatedGameInfo for: \(finalGame.romPath)")
-                } catch {
-                    WLOG("finishUpdateOrImport: Failed deferred metadata update: \(error.localizedDescription)")
-                }
-            }
-        } else {
-            DLOG("finishUpdateOrImport: Skipping getUpdatedGameInfo (requiresSync = false)")
-        }
-
-        /// Handle artwork: download if URL exists (async, non-blocking), or queue for search if not
-        if !game.originalArtworkURL.isEmpty {
-            /// Game has artwork URL (from OpenVGDB) - download it asynchronously in background
-            let gameID = game.id
-            let artworkURL = game.originalArtworkURL
-            DLOG("finishUpdateOrImport: Game has artwork URL, scheduling async download for: \(game.romPath)")
-            Task.detached(priority: .utility) {
-                do {
-                    // Step 1: Fetch and validate game from Realm (sync)
-                    let frozenGame: PVGame? = try await RealmContext.withBackgroundRealm { realm in
-                        guard let gameToUpdate = realm.object(ofType: PVGame.self, forPrimaryKey: gameID) else {
-                            DLOG("finishUpdateOrImport: Game \(gameID) not found for artwork download")
-                            return nil
-                        }
-                        guard gameToUpdate.originalArtworkFile == nil,
-                              gameToUpdate.originalArtworkURL == artworkURL else {
-                            DLOG("finishUpdateOrImport: Game \(gameID) already has artwork or URL changed")
-                            return nil
-                        }
-                        return gameToUpdate.freeze()
-                    }
-                    guard let frozenGame = frozenGame else { return }
-
-                    // Step 2: Download artwork (async)
-                    let tempService = GameImporterDatabaseService(lookup: PVLookup.shared, gameImporterFileService: GameImporterFileService())
-                    let updatedGame = await tempService.getArtwork(forGame: frozenGame)
-
-                    // Step 3: Write back to Realm and mirror to SwiftData (epic #2510).
-                    let frozenArtwork: PVGame = try await RealmContext.withBackgroundRealm { realm in
-                        try realm.write {
-                            realm.add(updatedGame, update: .modified)
-                        }
-                        return updatedGame.isFrozen ? updatedGame : updatedGame.freeze()
-                    }
-                    await GameImporterSwiftDataBridge.shared?.saveGame(frozenArtwork)
-
-                    // Re-index in Spotlight with new artwork thumbnail (#2980)
-                    #if canImport(CoreSpotlight) && !os(tvOS)
-                    await tempService.indexGameInSpotlight(frozenArtwork)
-                    #endif
-                    DLOG("finishUpdateOrImport: Completed async artwork download for: \(updatedGame.romPath)")
-                } catch {
-                    WLOG("finishUpdateOrImport: Failed async artwork download: \(error.localizedDescription)")
-                }
-            }
-        } else {
-            /// Game has no artwork URL - will be handled by ArtworkSearchQueue after import completes
-            DLOG("finishUpdateOrImport: Game has no artwork URL, will be queued for enhanced artwork search")
-        }
-
         let romPath = game.romPath
-
-        DLOG("finishUpdateOrImport: About to save game to database: \(romPath)")
         let saveStartTime = Date()
-        try await self.saveGame(game)
+        let saved = try await saveGame(game)
         let saveDuration = Date().timeIntervalSince(saveStartTime)
         DLOG("finishUpdateOrImport: Successfully saved game: \(romPath) in \(String(format: "%.2f", saveDuration))s")
+
+        // Start lookup as soon as Realm commits. Only the second mirror needs to wait
+        // for the first so a slow secondary store cannot overwrite enriched metadata.
+        let lookup = self.lookup
+        Task.detached(priority: .utility) {
+            let service = GameImporterDatabaseService(lookup: lookup, gameImporterFileService: GameImporterFileService())
+            async let initialMirror: Void = Self.mirror(saved)
+            do {
+                let updated = try await service.enrich(saved, indexFileMD5: indexFileMD5)
+                await initialMirror
+                if let updated { await Self.mirror(updated) }
+            } catch {
+                WLOG("finishUpdateOrImport: Deferred metadata update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func enrich(_ saved: FrozenImportGame, indexFileMD5: String?) async throws -> FrozenImportGame? {
+        // Games without a URL or metadata lookup are handled by ArtworkSearchQueue.
+        let needsArtwork = saved.game.originalArtworkFile == nil && !saved.game.originalArtworkURL.isEmpty
+        guard saved.game.requiresSync || needsArtwork else { return nil }
+        var draft = saved.makeDraft()
+        if draft.requiresSync {
+            draft = try await getUpdatedGameInfo(for: draft, forceRefresh: true, indexFileMD5: indexFileMD5)
+        }
+        if !draft.originalArtworkURL.isEmpty && saved.game.originalArtworkFile == nil {
+            draft = await getArtwork(forGame: draft)
+        }
+        let changes = ImportedGameMetadata(draft)
+        return try await RealmContext.withBackgroundRealm { realm in
+            try saved.applying(changes, in: realm)
+        }
     }
 
     @discardableResult
@@ -907,10 +836,9 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         return try await lookup.searchDatabase(usingMD5: md5, systemID: systemID)
     }
 
-    /// Saves a game to the database
-    /// Saves a game to the database (Realm + SwiftData dual-write)
-    func saveGame(_ game: PVGame) async throws {
-        let frozenGame: PVGame = try await RealmContext.withBackgroundRealm { realm in
+    /// Commit the imported game before handing the result to asynchronous consumers.
+    private func saveGame(_ game: PVGame) async throws -> FrozenImportGame {
+        try await RealmContext.withBackgroundRealm { realm in
             guard let system = realm.object(ofType: PVSystem.self, forPrimaryKey: game.systemIdentifier) else {
                 let systemIdentifier = game.systemIdentifier
                 ELOG("System not found in database: \(systemIdentifier)")
@@ -923,8 +851,8 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                     realm.add(game, update: .modified)
                 }
                 // Freeze before exiting the Realm context — cache and SwiftData both need a frozen snapshot.
-                let frozen = game.freeze()
-                RomDatabase.addGamesCache(frozen)
+                let frozen = FrozenImportGame(game)
+                RomDatabase.addGamesCache(frozen.game)
                 return frozen
             } catch {
                 ELOG("Failed to save game: \(error.localizedDescription)")
@@ -934,23 +862,19 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
                 throw GameImporterError.failedToMoveROM(error)
             }
         }
-        // Realm is authoritative. Optional mirroring/indexing must not hold the
-        // import queue open if a secondary store or the Spotlight daemon stalls.
-        Task.detached(priority: .utility) {
-            DLOG("GameImporter: Starting post-import SwiftData mirror for \(frozenGame.md5Hash)")
-            await GameImporterSwiftDataBridge.shared?.saveGame(frozenGame)
-            DLOG("GameImporter: Completed post-import SwiftData mirror for \(frozenGame.md5Hash)")
-            #if canImport(CoreSpotlight) && (os(iOS) || os(macOS) || targetEnvironment(macCatalyst))
-            DLOG("GameImporter: Starting post-import Spotlight index for \(frozenGame.md5Hash)")
-            await self.indexGameInSpotlight(frozenGame)
-            DLOG("GameImporter: Completed post-import Spotlight index for \(frozenGame.md5Hash)")
-            #endif
-        }
+    }
+
+    // Optional mirroring/indexing must not hold the import queue open if a secondary store stalls.
+    private static func mirror(_ snapshot: FrozenImportGame) async {
+        await GameImporterSwiftDataBridge.shared?.saveGame(snapshot.game)
+        #if canImport(CoreSpotlight) && (os(iOS) || os(macOS) || targetEnvironment(macCatalyst))
+        await indexGameInSpotlight(snapshot.game)
+        #endif
     }
 
     #if canImport(CoreSpotlight) && (os(iOS) || os(macOS) || targetEnvironment(macCatalyst))
     /// Index a single game in CoreSpotlight so it appears in Siri / Spotlight search.
-    private func indexGameInSpotlight(_ game: PVGame) async {
+    private static func indexGameInSpotlight(_ game: PVGame) async {
         guard !game.md5Hash.isEmpty else {
             WLOG("Spotlight: Skipping game with empty md5Hash: \(game.title)")
             return
@@ -1326,14 +1250,13 @@ extension GameImporterDatabaseService {
             candidates.append((legacyIndexMD5, .legacyIndex))
         }
         for (md5, match) in candidates {
-            let game: PVGame? = try? await RealmContext.withRealm { realm in
+            let snapshot: FrozenImportGame? = try? await RealmContext.withRealm { realm in
                 realm.objects(PVGame.self)
                     .filter("md5Hash == %@ AND systemIdentifier == %@", md5, system.rawValue)
-                    .first?
-                    .freeze()
+                    .first.map(FrozenImportGame.init)
             }
-            if let game {
-                return (game, match)
+            if let snapshot {
+                return (snapshot.game, match)
             }
         }
         return nil
