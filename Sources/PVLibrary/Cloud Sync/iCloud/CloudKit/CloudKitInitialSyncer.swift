@@ -477,18 +477,19 @@ public actor CloudKitInitialSyncer {
                     completedRetries.append(index)
 
                 case .saveState(let id):
-                    do {
-                        let saveState = try await RealmContext.withRealm({ realm in
-                            realm.object(ofType: PVSaveState.self, forPrimaryKey: id)?.freeze()
-                        })
-                        if let saveState = saveState {
-                            try await saveStatesSyncer.uploadSaveState(for: saveState).toAsync()
+                    let saveState = try await RealmContext.withRealm { realm in
+                        realm.object(ofType: PVSaveState.self, forPrimaryKey: id)?.freeze()
+                    }
+                    if let saveState {
+                        do {
+                            try await uploadSaveState(saveState)
                             ILOG("[SYNC] Successfully retried save state upload: \(id)")
-                        } else {
-                            WLOG("[SYNC] Save state not found for retry: \(id)")
+                        } catch CloudSyncError.pausedForEmulation {
+                            // The session-aware queue will resume this save even after initial sync exits.
+                            _ = await CloudKitUploadQueueActor.shared.enqueueSaveStateUpload(saveStateID: id, gameTitle: saveState.game?.title ?? id)
                         }
-                    } catch {
-                        ELOG("[SYNC] Failed to fetch save state for retry \(id): \(error.localizedDescription)")
+                    } else {
+                        WLOG("[SYNC] Save state not found for retry: \(id)")
                     }
                     completedRetries.append(index)
 
@@ -702,6 +703,8 @@ public actor CloudKitInitialSyncer {
 
                     progress.saveStatesCompleted += 1
                     await publish(progress)
+                } catch CloudSyncError.pausedForEmulation {
+                    _ = await CloudKitUploadQueueActor.shared.enqueueSaveStateUpload(saveStateID: saveState.id, gameTitle: saveState.game?.title ?? saveState.id)
                 } catch {
                     syncLog.event(.upload, item: "save/\(saveState.id)", status: .failed, detail: error.localizedDescription)
 
