@@ -17,7 +17,7 @@ public actor FileCopyProgressTracker {
     // MARK: - Types
     
     /// Represents a file copy operation
-    public struct FileCopyOperation {
+    public struct FileCopyOperation: Sendable {
         public let id: UUID
         public let sourceURL: URL
         public let destinationURL: URL
@@ -29,7 +29,7 @@ public actor FileCopyProgressTracker {
         public var status: Status
         public var error: Error?
         
-        public enum SourceType {
+        public enum SourceType: Sendable {
             case local
             case iCloud
             case ubiquityContainer
@@ -45,7 +45,7 @@ public actor FileCopyProgressTracker {
             }
         }
         
-        public enum Status {
+        public enum Status: Sendable {
             case pending
             case downloading
             case copying
@@ -88,9 +88,9 @@ public actor FileCopyProgressTracker {
     private var completedOperations: [UUID: FileCopyOperation] = [:]
     
     // Progress tracking
-    private let progressSubject = CurrentValueSubject<[FileCopyOperation], Never>([])
+    private nonisolated let progressSubject = ProgressRelay<[FileCopyOperation]>([])
     public nonisolated var progressPublisher: AnyPublisher<[FileCopyOperation], Never> {
-        progressSubject.eraseToAnyPublisher()
+        progressSubject.publisher
     }
     
     private init() {}
@@ -168,7 +168,7 @@ public actor FileCopyProgressTracker {
         // Clean up completed operations after a delay
         Task {
             try? await Task.sleep(for: .seconds(3))
-            await cleanupCompletedOperation(operationId: operationId)
+            cleanupCompletedOperation(operationId: operationId)
         }
     }
     

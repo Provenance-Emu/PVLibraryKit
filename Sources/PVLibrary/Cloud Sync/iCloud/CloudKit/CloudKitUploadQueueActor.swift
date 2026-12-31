@@ -73,12 +73,12 @@ public actor CloudKitUploadQueueActor {
     private var emulatorSessionUploadsPaused = false
 
     // Progress tracking
-    private let progressSubject = CurrentValueSubject<UploadProgress, Never>(UploadProgress())
+    private nonisolated let progressSubject = ProgressRelay<UploadProgress>(UploadProgress())
     public nonisolated var progressPublisher: AnyPublisher<UploadProgress, Never> {
-        progressSubject.eraseToAnyPublisher()
+        progressSubject.publisher
     }
 
-    public struct UploadProgress {
+    public struct UploadProgress: Sendable {
         let queuedCount: Int
         let uploadingCount: Int
         let completedCount: Int
