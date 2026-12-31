@@ -1608,7 +1608,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                                                  fileName.contains("3")))
 
                     if isRelated && !primaryGameItem.resolvedAssociatedFileURLs.contains(fileURL) {
-                        primaryGameItem.resolvedAssociatedFileURLs.append(fileURL)
+                        primaryGameItem.appendResolvedFile(fileURL)
                         ILOG("Found potentially related file for multi-disc game: \(fileName)")
 
                         // If this is a CUE file, try to find its BIN files
@@ -1618,7 +1618,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                                     let binURL = directory.appendingPathComponent(binFile)
                                     if cdRomFileHandler.fileExistsAtPath(binURL) &&
                                         !primaryGameItem.resolvedAssociatedFileURLs.contains(binURL) {
-                                        primaryGameItem.resolvedAssociatedFileURLs.append(binURL)
+                                        primaryGameItem.appendResolvedFile(binURL)
                                         ILOG("Found BIN file for related CUE: \(binFile)")
                                     }
                                 }
@@ -1637,11 +1637,6 @@ public final class GameImporter: GameImporting, ObservableObject {
         let primaryGameItem = m3uQueueItem
         primaryGameItem.fileType = .cdRom
         ILOG("Using M3U as primary game item: \(primaryGameItem.url.lastPathComponent)")
-
-        // Initialize expected associated files list if needed
-        if primaryGameItem.expectedAssociatedFileNames == nil {
-            primaryGameItem.expectedAssociatedFileNames = []
-        }
 
         return primaryGameItem
     }
@@ -1719,7 +1714,7 @@ public final class GameImporter: GameImporting, ObservableObject {
         // Only add if it's not already in the list
         if !primaryGameItem.resolvedAssociatedFileURLs.contains(fileURL) {
             ILOG("Found file on disk for M3U: \(fileURL.lastPathComponent)")
-            primaryGameItem.resolvedAssociatedFileURLs.append(fileURL)
+            primaryGameItem.appendResolvedFile(fileURL)
 
             // If this is a CUE or GDI file, try to find its track files
             if cdRomFileHandler.isTrackIndex(fileURL) {
@@ -1734,7 +1729,7 @@ public final class GameImporter: GameImporting, ObservableObject {
             for binFile in binFiles {
                 let binURL = cueURL.deletingLastPathComponent().appendingPathComponent(binFile)
                 if cdRomFileHandler.fileExistsAtPath(binURL) && !primaryGameItem.resolvedAssociatedFileURLs.contains(binURL) {
-                    primaryGameItem.resolvedAssociatedFileURLs.append(binURL)
+                    primaryGameItem.appendResolvedFile(binURL)
                     ILOG("Found BIN file on disk for CUE: \(binFile)")
                 } else {
                     primaryGameItem.addExpectedAssociatedFileName(binFile)
@@ -1761,7 +1756,7 @@ public final class GameImporter: GameImporting, ObservableObject {
     private func processSimilarFilesFound(similarFiles: [URL], fileName: String, primaryGameItem: ImportQueueItem) {
         for similarFile in similarFiles {
             if !primaryGameItem.resolvedAssociatedFileURLs.contains(similarFile) {
-                primaryGameItem.resolvedAssociatedFileURLs.append(similarFile)
+                primaryGameItem.appendResolvedFile(similarFile)
                 ILOG("Found similar file for M3U entry \(fileName): \(similarFile.lastPathComponent)")
 
                 // If this is a CUE file, process its BIN files
@@ -1852,7 +1847,7 @@ public final class GameImporter: GameImporting, ObservableObject {
     /// Associate a file with the primary game item
     private func associateFileWithPrimaryItem(_ file: ImportQueueItem, primaryGameItem: ImportQueueItem) {
         ILOG("Found associated file for M3U: \(file.url.lastPathComponent)")
-        primaryGameItem.resolvedAssociatedFileURLs.append(file.url)
+        primaryGameItem.appendResolvedFile(file.url)
     }
 
     /// Process a CUE file found in the queue
@@ -1881,7 +1876,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 $0.id != primaryGameItem.id }) {
                 let binItem = importQueue[binIndex]
                 ILOG("Found BIN file for CUE: \(binItem.url.lastPathComponent)")
-                primaryGameItem.resolvedAssociatedFileURLs.append(binItem.url)
+                primaryGameItem.appendResolvedFile(binItem.url)
                 importQueue[binIndex].status = .partial(expectedFiles: [binItem.url.path(percentEncoded: false)])
                 indicesToRemove.append(binIndex)
             }
@@ -1902,7 +1897,7 @@ public final class GameImporter: GameImporting, ObservableObject {
             $0.id != primaryGameItem.id }) {
             let binItem = importQueue[binIndex]
             ILOG("Found BIN file for CUE (guessed): \(binItem.url.lastPathComponent)")
-            primaryGameItem.resolvedAssociatedFileURLs.append(binItem.url)
+            primaryGameItem.appendResolvedFile(binItem.url)
             importQueue[binIndex].status = .partial(expectedFiles: [potentialBinName])
             indicesToRemove.append(binIndex)
         }
@@ -1923,7 +1918,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 let potentialPathNearM3U = m3uDirectory.appendingPathComponent(fileName)
                 if cdRomFileHandler.fileExistsAtPath(potentialPathNearM3U) {
                     if !primaryGameItem.resolvedAssociatedFileURLs.contains(potentialPathNearM3U) {
-                        primaryGameItem.resolvedAssociatedFileURLs.append(potentialPathNearM3U)
+                        primaryGameItem.appendResolvedFile(potentialPathNearM3U)
                         ILOG("Found file on disk for M3U: \(potentialPathNearM3U.lastPathComponent)")
 
                         // If this is a CUE file, try to find its BIN files
@@ -1932,7 +1927,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                                 for binFile in binFiles {
                                     let binURL = m3uDirectory.appendingPathComponent(binFile)
                                     if cdRomFileHandler.fileExistsAtPath(binURL) && !primaryGameItem.resolvedAssociatedFileURLs.contains(binURL) {
-                                        primaryGameItem.resolvedAssociatedFileURLs.append(binURL)
+                                        primaryGameItem.appendResolvedFile(binURL)
                                         ILOG("Found BIN file on disk for CUE: \(binFile)")
                                     } else {
                                         primaryGameItem.addExpectedAssociatedFileName(binFile)
@@ -1957,7 +1952,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                     // If the filename contains the M3U base name or looks like a disc in a series
                     if fileName.contains(m3uBaseName) ||
                         (fileName.contains("disc") || fileName.contains("disk")) {
-                        primaryGameItem.resolvedAssociatedFileURLs.append(fileURL)
+                        primaryGameItem.appendResolvedFile(fileURL)
                         ILOG("Found potentially related file for M3U: \(fileName)")
 
                         // If this is a CUE file, try to find its BIN files
@@ -1966,7 +1961,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                                 for binFile in binFiles {
                                     let binURL = m3uDirectory.appendingPathComponent(binFile)
                                     if cdRomFileHandler.fileExistsAtPath(binURL) && !primaryGameItem.resolvedAssociatedFileURLs.contains(binURL) {
-                                        primaryGameItem.resolvedAssociatedFileURLs.append(binURL)
+                                        primaryGameItem.appendResolvedFile(binURL)
                                         ILOG("Found BIN file on disk for related CUE: \(binFile)")
                                     } else {
                                         primaryGameItem.addExpectedAssociatedFileName(binFile)
@@ -1991,7 +1986,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 for binFile in binFiles {
                     let binPath = resolvedURL.deletingLastPathComponent().appendingPathComponent(binFile)
                     if cdRomFileHandler.fileExistsAtPath(binPath) && !primaryGameItem.resolvedAssociatedFileURLs.contains(binPath) {
-                        primaryGameItem.resolvedAssociatedFileURLs.append(binPath)
+                        primaryGameItem.appendResolvedFile(binPath)
                         ILOG("Found BIN file on disk for CUE: \(binPath.lastPathComponent)")
                     } else {
                         primaryGameItem.addExpectedAssociatedFileName(binFile)
@@ -2006,16 +2001,8 @@ public final class GameImporter: GameImporting, ObservableObject {
 
     /// Finalize the primary game item by deduplicating lists
     internal func finalizePrimaryGameItem(_ primaryGameItem: ImportQueueItem, m3uURL: URL) {
-        // Deduplicate resolvedAssociatedFileURLs (preserve order)
-        var seen = Set<URL>()
-        primaryGameItem.resolvedAssociatedFileURLs = primaryGameItem.resolvedAssociatedFileURLs.filter {
-            seen.insert($0).inserted
-        }
-
-        // Deduplicate and sort expectedAssociatedFileNames
-        if var currentExpected = primaryGameItem.expectedAssociatedFileNames, !currentExpected.isEmpty {
-            currentExpected = Array(Set(currentExpected.map { $0.lowercased() })).sorted()
-            primaryGameItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : currentExpected
+        primaryGameItem.normalizeAssociatedFiles()
+        if let currentExpected = primaryGameItem.expectedAssociatedFileNames {
             ILOG("M3U \(m3uURL.lastPathComponent) expects associated files: \(currentExpected)")
         }
 
@@ -2048,7 +2035,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 cueItem.fileType = .cdRom // Still mark as CD-ROM
                 // Add all .bin, .img, etc. files in the same directory as expected if CUE parsing fails but they exist
                 // This is a basic fallback, could be more sophisticated
-                var expected: [String] = cueItem.expectedAssociatedFileNames ?? []
+                var expected: [String] = []
                 let cueDir = cueURL.deletingLastPathComponent()
                 if let dirContents = try? fileManager.contentsOfDirectory(at: cueDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
                     for fileInDir in dirContents {
@@ -2058,7 +2045,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                         }
                     }
                 }
-                cueItem.expectedAssociatedFileNames = expected.isEmpty ? nil : Array(Set(expected.map { $0.lowercased() })).sorted()
+                cueItem.normalizeAssociatedFiles(adding: expected)
                 i -= 1
                 continue
             }
@@ -2090,12 +2077,12 @@ public final class GameImporter: GameImporting, ObservableObject {
 
                     if isInSameDirectory || associatedItem.url.lastPathComponent.lowercased() == referencedFileName.lowercased() {
                         if !cueItem.resolvedAssociatedFileURLs.contains(associatedItem.url) {
-                            cueItem.resolvedAssociatedFileURLs.append(associatedItem.url)
+                            cueItem.appendResolvedFile(associatedItem.url)
                         }
                         // Also merge resolved files from the associated item itself
                         for resolvedURL in associatedItem.resolvedAssociatedFileURLs {
                             if !cueItem.resolvedAssociatedFileURLs.contains(resolvedURL) {
-                                cueItem.resolvedAssociatedFileURLs.append(resolvedURL)
+                                cueItem.appendResolvedFile(resolvedURL)
                             }
                         }
                         ILOG("Associated \(associatedItem.url.lastPathComponent) from CUE with \(cueURL.lastPathComponent)")
@@ -2103,10 +2090,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                             indicesToRemove.append(associatedItemIndex)
                         }
                         // If this file was expected, remove it from expectations
-                        if var cueExpected = cueItem.expectedAssociatedFileNames {
-                            cueExpected.removeAll { $0.lowercased() == referencedFileName.lowercased() }
-                            cueItem.expectedAssociatedFileNames = cueExpected.isEmpty ? nil : cueExpected
-                        }
+                        cueItem.removeExpectedFiles([referencedFileName])
                         continue // Found in queue, move to next file
                     }
                 }
@@ -2114,32 +2098,21 @@ public final class GameImporter: GameImporting, ObservableObject {
                 // File not in queue, check on disk relative to CUE
                 if cdRomFileHandler.fileExistsAtPath(potentialPathNearCue) {
                     if !cueItem.resolvedAssociatedFileURLs.contains(potentialPathNearCue) {
-                        cueItem.resolvedAssociatedFileURLs.append(potentialPathNearCue)
+                        cueItem.appendResolvedFile(potentialPathNearCue)
                         ILOG("Resolved \(referencedFileName) near CUE for \(cueURL.lastPathComponent)")
                     }
-                    if var cueExpected = cueItem.expectedAssociatedFileNames {
-                        cueExpected.removeAll { $0.lowercased() == referencedFileName.lowercased() }
-                        cueItem.expectedAssociatedFileNames = cueExpected.isEmpty ? nil : cueExpected
-                    }
+                    cueItem.removeExpectedFiles([referencedFileName])
                 } else {
                     allFilesFound = false
                     // File not in queue and not on disk: add to expected if not already resolved or expected
                     if !cueItem.resolvedAssociatedFileURLs.contains(where: { $0.lastPathComponent.lowercased() == referencedFileName.lowercased()}) {
-                        var currentExpected = cueItem.expectedAssociatedFileNames ?? []
-                        if !currentExpected.contains(where: {$0.lowercased() == referencedFileName.lowercased()}) {
-                            currentExpected.append(referencedFileName)
-                        }
-                        cueItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : Array(Set(currentExpected.map { $0.lowercased() })).sorted()
+                        cueItem.addExpectedAssociatedFileName(referencedFileName)
                         ILOG("Expecting \(referencedFileName) for \(cueURL.lastPathComponent)")
                     }
                 }
             }
 
-            cueItem.resolvedAssociatedFileURLs = Array(Set(cueItem.resolvedAssociatedFileURLs))
-            if var currentExpected = cueItem.expectedAssociatedFileNames, !currentExpected.isEmpty {
-                currentExpected = Array(Set(currentExpected.map { $0.lowercased() })).sorted()
-                cueItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : currentExpected
-            }
+            cueItem.normalizeAssociatedFiles()
             cueItem.fileType = .cdRom // CUE always implies CD-ROM
 
             // Detect adjacent .sbi file (LibCrypt subchannel data for PSX region protection)
@@ -2534,14 +2507,11 @@ public final class GameImporter: GameImporting, ObservableObject {
         if item.gameDatabaseID == nil {
             ILOG("Primary item \(item.url.lastPathComponent) doesn't have a gameDatabaseID yet. Adding file to its resolvedAssociatedFileURLs.")
             if !item.resolvedAssociatedFileURLs.contains(fileURL) {
-                item.resolvedAssociatedFileURLs.append(fileURL)
+                item.appendResolvedFile(fileURL)
             }
 
             // Remove the file from expectedAssociatedFileNames if it's there
-            if var expectedFiles = item.expectedAssociatedFileNames {
-                expectedFiles.removeAll { $0.lowercased() == fileURL.lastPathComponent.lowercased() }
-                item.expectedAssociatedFileNames = expectedFiles.isEmpty ? nil : expectedFiles
-            }
+            item.removeExpectedFiles([fileURL.lastPathComponent])
 
             // If this is a CUE file, add its BIN files to expected files if not already there
             if isCueFile && !binFilesToCheck.isEmpty {
@@ -2621,13 +2591,10 @@ public final class GameImporter: GameImporting, ObservableObject {
                 ILOG("Successfully processed late-arriving file \(result.destinationURL.lastPathComponent) for game \(result.gameTitle).")
 
                 if !item.resolvedAssociatedFileURLs.contains(result.destinationURL) {
-                    item.resolvedAssociatedFileURLs.append(result.destinationURL)
+                    item.appendResolvedFile(result.destinationURL)
                 }
 
-                if var expectedFiles = item.expectedAssociatedFileNames {
-                    expectedFiles.removeAll { $0.lowercased() == fileURL.lastPathComponent.lowercased() }
-                    item.expectedAssociatedFileNames = expectedFiles.isEmpty ? nil : expectedFiles
-                }
+                item.removeExpectedFiles([fileURL.lastPathComponent])
 
                 // Collect bin files to process
                 if isCueFile && !binFilesToCheck.isEmpty {
@@ -2674,7 +2641,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 if cdRomFileHandler.fileExistsAtPath(binURL) {
                     // If it exists, check if we haven't already added its URL to resolved files
                     if !primaryGameItem.resolvedAssociatedFileURLs.contains(binURL) {
-                        primaryGameItem.resolvedAssociatedFileURLs.append(binURL)
+                        primaryGameItem.appendResolvedFile(binURL)
                         ILOG("Found BIN file for similar CUE: \(binFile), added to resolvedAssociatedFileURLs for \(primaryGameItem.url.lastPathComponent)")
 
                         let beforeCount = primaryGameItem.expectedAssociatedFileNames?.count ?? 0
@@ -3492,7 +3459,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                     } else {
                         ILOG("Item \(item.url.lastPathComponent) has all expected files resolved. Proceeding with database import.")
                         // Clear expected files since they're all resolved
-                        item.expectedAssociatedFileNames = nil
+                        item.removeExpectedFiles(expectedFiles)
                     }
                 } else {
                     ILOG("Item \(item.url.lastPathComponent) has no pending expected files. Proceeding with database import.")
@@ -3506,13 +3473,13 @@ public final class GameImporter: GameImporting, ObservableObject {
                         let expectedPath = cueDirectory.appendingPathComponent(expectedFileName)
                         if FileManager.default.fileExists(atPath: expectedPath.path) {
                             if !item.resolvedAssociatedFileURLs.contains(expectedPath) {
-                                item.resolvedAssociatedFileURLs.append(expectedPath)
+                                item.appendResolvedFile(expectedPath)
                                 ILOG("Found expected file on disk: \(expectedFileName)")
                             }
                         }
                     }
                     // Clear expected files list - we've checked on disk
-                    item.expectedAssociatedFileNames = nil
+                    item.removeExpectedFiles(expectedFiles)
                 }
                 if let chosen = item.userChosenSystem {
                     ILOG("Item \(item.url.lastPathComponent) has user-selected system \(chosen.rawValue), proceeding with import")

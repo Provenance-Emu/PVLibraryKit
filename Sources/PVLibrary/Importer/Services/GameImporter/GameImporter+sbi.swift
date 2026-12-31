@@ -48,7 +48,7 @@ extension GameImporter {
         guard FileManager.default.fileExists(atPath: sbiURL.path) else { return }
         guard !primaryGameItem.resolvedAssociatedFileURLs.contains(sbiURL) else { return }
 
-        primaryGameItem.resolvedAssociatedFileURLs.append(sbiURL)
+        primaryGameItem.appendResolvedFile(sbiURL)
         ILOG("SBI: Found adjacent SBI file for \(cueURL.lastPathComponent) → \(sbiURL.lastPathComponent)")
     }
 
@@ -93,7 +93,7 @@ extension GameImporter {
             if itemExt == Extensions.cue.rawValue,
                itemBase.lowercased() == baseName.lowercased() {
                 if !item.resolvedAssociatedFileURLs.contains(sbiURL) {
-                    item.resolvedAssociatedFileURLs.append(sbiURL)
+                    item.appendResolvedFile(sbiURL)
                     ILOG("SBI: Attached \(sbiURL.lastPathComponent) to CUE item \(item.url.lastPathComponent)")
                 }
                 // Mark the standalone SBI item for removal — it is now tracked under the CUE item.

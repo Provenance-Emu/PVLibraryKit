@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import os
 import PVPrimitives
 import PVSystems
 import PVHashing
@@ -13,7 +14,7 @@ import PVHashing
 
 // ImportItem model to hold each file's metadata and progress
 //@Observable
-public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
+public final class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     // Enum to track processing state
     public enum ProcessingState: Sendable {
         case idle
@@ -35,7 +36,10 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     /// `systemIdentifier + "/" + folderName`, and MD5-based duplicate checks
     /// should prefer this value when present instead of attempting to hash
     /// the filesystem entry.
-    public var md5Override: String?
+    public var md5Override: String? {
+        get { state.withLock { $0.md5Override } }
+        set { state.withLock { $0.md5Override = newValue } }
+    }
     // Enum to define the possible statuses of each import
     public enum ImportStatus: CustomStringConvertible, Sendable {
         case conflict  // Indicates additional action needed by user after successful import
@@ -121,77 +125,133 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     }
 
     public let id = UUID()
-    public var url: URL {
-        didSet {
-            cachedFileSize = nil
-        }
+    /// Workers and the import UI share an item. Never publish, requeue, hash or read the disk under this lock.
+    private struct State: Sendable {
+        var url: URL
+        var fileType: FileType
+        var systems: [SystemIdentifier] = []
+        var resolvedSystem: SystemIdentifier?
+        var userChosenSystem: SystemIdentifier?
+        var destinationUrl: URL?
+        var errorValue: String?
+        var expectedAssociatedFileNames: [String]?
+        var resolvedAssociatedFileURLs: [URL] = []
+        var gameDatabaseID: String?
+        var requiresContentBasedDuplicateCheck = false
+        var verifiedGameSetMembers: [URL]?
+        var childQueueItems: [ImportQueueItem] = []
+        var status: ImportStatus = .queued
+        var md5Override: String?
+        var md5: String?
+        var identityMD5: String?
+        var cachedFileSize: Int64?
     }
-    public var fileType: FileType
-    public var systems: [SystemIdentifier] = [] // Can be set to the specific system type
-    /// Last system selected by the user, persisted for display even after import completes
-    public var resolvedSystem: SystemIdentifier?
 
-    public var userChosenSystem: (SystemIdentifier)? = nil {
-        didSet {
-            if userChosenSystem != nil {
-                // .processing currently has no associated value, so `status != .processing` is fine with Equatable.
-                if status != .processing {
-                    // Reset status to queued if it was in conflict, failure, or partial state
-                    switch status {
-                    case .conflict, .failure: // .failure has an associated value, .conflict does not
-                        self.status = .queued // Explicit self for clarity within switch
-                        // Trigger processing restart for newly queued item
-                        Task {
-                            NotificationCenter.default.post(name: .GameImporterQueueItemRequeued, object: self)
-                        }
-                    case .partial(let expectedFiles):
-                        // When user selects a system for a partial item, change to queued
-                        // The import process will check if files are resolved and handle accordingly
-                        self.status = .queued
-                        // Trigger processing restart for newly queued item
-                        Task {
-                            NotificationCenter.default.post(name: .GameImporterQueueItemRequeued, object: self)
-                        }
-                    default:
-                        // Do nothing for other statuses like .success, .queued, .processing
-                        break
-                    }
-                }
+    private let state: OSAllocatedUnfairLock<State>
 
-                if let selectedSystem = userChosenSystem {
-                    resolvedSystem = selectedSystem
-                }
+    public var url: URL {
+        get { state.withLock { $0.url } }
+        set {
+            state.withLock {
+                $0.url = newValue
+                $0.cachedFileSize = nil
             }
         }
     }
-    public var destinationUrl: URL?
-    public var errorValue: String?
+
+    public var fileType: FileType {
+        get { state.withLock { $0.fileType } }
+        set { state.withLock { $0.fileType = newValue } }
+    }
+    public var systems: [SystemIdentifier] {
+        get { state.withLock { $0.systems } }
+        set { state.withLock { $0.systems = newValue } }
+    }
+    /// Last system selected by the user, persisted for display even after import completes
+    public var resolvedSystem: SystemIdentifier? {
+        get { state.withLock { $0.resolvedSystem } }
+        set { state.withLock { $0.resolvedSystem = newValue } }
+    }
+
+    public var userChosenSystem: SystemIdentifier? {
+        get { state.withLock { $0.userChosenSystem } }
+        set {
+            let shouldRequeue = state.withLock { state -> Bool in
+                state.userChosenSystem = newValue
+                guard let newValue else { return false }
+                state.resolvedSystem = newValue
+                // Re-detect files for partial imports after a manual system choice.
+                switch state.status {
+                case .conflict, .failure, .partial:
+                    processingClaim.resetForRetry()
+                    state.status = .queued
+                    return true
+                default:
+                    return false
+                }
+            }
+            guard shouldRequeue else { return }
+            publishStatusChange()
+            Task {
+                NotificationCenter.default.post(name: .GameImporterQueueItemRequeued, object: self)
+            }
+        }
+    }
+
+    public var destinationUrl: URL? {
+        get { state.withLock { $0.destinationUrl } }
+        set { state.withLock { $0.destinationUrl = newValue } }
+    }
+    public var errorValue: String? {
+        get { state.withLock { $0.errorValue } }
+        set { state.withLock { $0.errorValue = newValue } }
+    }
 
     /// Filenames (e.g., "Track02.wav") expected to be associated with this import item, often parsed from a manifest like a .cue sheet.
-    public var expectedAssociatedFileNames: [String]? = nil
+    public var expectedAssociatedFileNames: [String]? {
+        get { state.withLock { $0.expectedAssociatedFileNames } }
+        set { state.withLock { $0.expectedAssociatedFileNames = newValue } }
+    }
     /// URLs of associated files that have been successfully located and confirmed for this import item.
-    public var resolvedAssociatedFileURLs: [URL] = []
+    public var resolvedAssociatedFileURLs: [URL] {
+        get { state.withLock { $0.resolvedAssociatedFileURLs } }
+        set { state.withLock { $0.resolvedAssociatedFileURLs = newValue } }
+    }
 
     /// The database ID (e.g., PVGame.id) of the game once it has been successfully imported and created.
-    public var gameDatabaseID: String? = nil
+    public var gameDatabaseID: String? {
+        get { state.withLock { $0.gameDatabaseID } }
+        set { state.withLock { $0.gameDatabaseID = newValue } }
+    }
 
     /// Verified external receives must compare ROM identity; a cached basename alone
     /// cannot reject a distinct image before the collision-safe file mover runs.
-    public var requiresContentBasedDuplicateCheck = false
+    public var requiresContentBasedDuplicateCheck: Bool {
+        get { state.withLock { $0.requiresContentBasedDuplicateCheck } }
+        set { state.withLock { $0.requiresContentBasedDuplicateCheck = newValue } }
+    }
 
     /// A complete disc or arcade set verified by the caller before queueing the primary file.
-    public var verifiedGameSetMembers: [URL]?
+    public var verifiedGameSetMembers: [URL]? {
+        get { state.withLock { $0.verifiedGameSetMembers } }
+        set { state.withLock { $0.verifiedGameSetMembers = newValue } }
+    }
 
     //this is used when a single import has child items - e.g., m3u, cue, directory
-    public var childQueueItems: [ImportQueueItem]
+    public var childQueueItems: [ImportQueueItem] {
+        get { state.withLock { $0.childQueueItems } }
+        set { state.withLock { $0.childQueueItems = newValue } }
+    }
 
     // Observable status for individual imports
-    public var status: ImportStatus = .queued {
-        didSet {
-            if case .queued = status { processingClaim.resetForRetry() }
-            if case .failure = status {
-                updateSystems()
+    public var status: ImportStatus {
+        get { state.withLock { $0.status } }
+        set {
+            state.withLock {
+                if case .queued = newValue { processingClaim.resetForRetry() }
+                $0.status = newValue
             }
+            if case .failure = newValue { updateSystems() }
             publishStatusChange()
         }
     }
@@ -237,7 +297,6 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
         }
     }
 
-    private var cachedFileSize: Int64?
 
     public func requeue() -> ImportQueueItem {
         self.status = .queued
@@ -253,31 +312,80 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     private let md5Provider: MD5Provider
 
     public init(url: URL, fileType: FileType = .unknown, md5Provider: MD5Provider = FileManager.default) {
-        self.url = url
-        self.fileType = fileType
-        self.childQueueItems = []
-        self.resolvedSystem = nil
+        self.state = OSAllocatedUnfairLock(initialState: State(url: url, fileType: fileType))
         self.md5Provider = md5Provider
-        self.expectedAssociatedFileNames = nil // Explicitly set, though default would work
-        self.resolvedAssociatedFileURLs = []   // Explicitly set, though default would work
-        self.gameDatabaseID = nil            // Explicitly set
+    }
+
+    /// Preserve concurrent discoveries instead of performing a separate read and write of the array.
+    func appendResolvedFile(_ url: URL) {
+        state.withLock {
+            guard !$0.resolvedAssociatedFileURLs.contains(url) else { return }
+            $0.resolvedAssociatedFileURLs.append(url)
+        }
+    }
+
+    /// Commit only the files processed by a move. Other discoveries may have arrived during I/O.
+    func replaceResolvedFiles(_ processed: [URL], with destinations: [URL]) {
+        let replaced = Set(processed)
+        state.withLock { state in
+            var seen = Set<URL>()
+            let remaining = state.resolvedAssociatedFileURLs.filter { !replaced.contains($0) }
+            state.resolvedAssociatedFileURLs = (destinations + remaining).filter { seen.insert($0).inserted }
+        }
+    }
+
+    /// Moving a directory also moves tracks discovered after verification.
+    func relocateResolvedFiles(from directory: URL, to destination: URL, verified: [URL], installed: [URL]) {
+        let prefix = directory.standardizedFileURL.path + "/"
+        let processed = Set(verified)
+        state.withLock { state in
+            let additions = state.resolvedAssociatedFileURLs.compactMap { url -> URL? in
+                guard !processed.contains(url) else { return nil }
+                let path = url.standardizedFileURL.path
+                guard path.hasPrefix(prefix) else { return url }
+                return destination.appendingPathComponent(String(path.dropFirst(prefix.count)))
+            }
+            var seen = Set<URL>()
+            state.resolvedAssociatedFileURLs = (installed + additions).filter { seen.insert($0).inserted }
+        }
+    }
+
+    /// Only clear the names checked by this import pass.
+    func removeExpectedFiles(_ names: [String]) {
+        let checked = Set(names.map { $0.lowercased() })
+        state.withLock { state in
+            state.expectedAssociatedFileNames?.removeAll { checked.contains($0.lowercased()) }
+            if state.expectedAssociatedFileNames?.isEmpty == true { state.expectedAssociatedFileNames = nil }
+        }
+    }
+
+    /// Normalize the current manifest without replacing tracks discovered by other workers.
+    func normalizeAssociatedFiles(adding names: [String] = []) {
+        state.withLock { state in
+            var seen = Set<URL>()
+            state.resolvedAssociatedFileURLs.removeAll { !seen.insert($0).inserted }
+            let resolved = Set(state.resolvedAssociatedFileURLs.map { $0.lastPathComponent.lowercased() })
+            let expected = Set(((state.expectedAssociatedFileNames ?? []) + names).map { $0.lowercased() }).subtracting(resolved)
+            state.expectedAssociatedFileNames = expected.isEmpty ? nil : expected.sorted()
+        }
     }
 
     /// Append a filename to `expectedAssociatedFileNames`, initialising the array on first use,
     /// and only adding the name when it isn't already present (case-sensitive).
     public func addExpectedAssociatedFileName(_ fileName: String) {
-        var current = expectedAssociatedFileNames ?? []
-        guard !current.contains(fileName) else { return }
-        current.append(fileName)
-        expectedAssociatedFileNames = current
+        state.withLock {
+            guard $0.expectedAssociatedFileNames?.contains(fileName) != true else { return }
+            if $0.expectedAssociatedFileNames == nil { $0.expectedAssociatedFileNames = [] }
+            $0.expectedAssociatedFileNames?.append(fileName)
+        }
     }
 
     public var md5: String? {
-        if let cached = cache.md5 {
+        if let cached = cachedMD5 {
             return cached
         } else {
             let computed = md5Provider.md5ForFile(at: url, fromOffset: 0)
-            cache.md5 = computed
+            state.withLock { if $0.md5 == nil { $0.md5 = computed } }
             return computed
         }
     }
@@ -289,7 +397,7 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     /// means "not hashed yet" — callers should fall back to URL/filename dedup and
     /// let MD5 dedup happen on the later async import pass.
     public var cachedMD5: String? {
-        cache.md5
+        state.withLock { $0.md5 }
     }
 
     /// A cue, gdi or m3u. Its MD5 is only that of a track listing, which different games
@@ -307,8 +415,8 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
     /// The game's identity (`PVGame.md5Hash`) once the database import has worked it out,
     /// so a set's data track is hashed once per import.
     public var gameIdentityMD5: String? {
-        get { cache.identityMD5 }
-        set { cache.identityMD5 = newValue }
+        get { state.withLock { $0.identityMD5 } }
+        set { state.withLock { $0.identityMD5 = newValue } }
     }
 
     /// The MD5 to report for this item: its game's identity when known, else the file's MD5.
@@ -321,42 +429,20 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
 
     /// Non-blocking async variant that computes MD5 off the main thread
     public func md5Async() async -> String? {
-        if let cached = cache.md5 {
+        if let cached = cachedMD5 {
             return cached
         }
         let computed = try? await md5Provider.md5ForFileAsync(at: url, fromOffset: 0)
-        cache.md5 = computed
+        state.withLock { if $0.md5 == nil { $0.md5 = computed } }
         return computed
     }
 
-    // Store a cache in a nested class.
-    // The struct only contains a reference to the class, not the class itself,
-    // so the struct cannot prevent the class from mutating.
-    private final class Cache: Codable {
-        var md5: String?
-        var identityMD5: String?
-    }
-
-//    @MainActor
     public func targetSystem() -> SystemIdentifier? {
-        guard !systems.isEmpty else {
-            return nil
+        state.withLock { state in
+            if state.systems.count == 1 { return state.systems.first }
+            guard let choice = state.userChosenSystem else { return nil }
+            return state.systems.first { $0 == choice }
         }
-
-        if systems.count == 1, let only = systems.first {
-            return only
-        }
-
-        if let chosenSystem = userChosenSystem {
-
-            var target:SystemIdentifier? = systems.first { systemIdentifier in
-                chosenSystem == systemIdentifier
-            }
-
-            return target
-        }
-
-        return nil
     }
 
     /// The candidate systems for this item once the user's manual pick is applied to what
@@ -372,35 +458,31 @@ public class ImportQueueItem: Identifiable, ObservableObject, Sendable {
         return [chosen]
     }
 
-    private var cache = Cache()
-
     public func fileSize() -> Int64? {
-        if let cachedFileSize {
-            return cachedFileSize
+        let (source, cached) = state.withLock { ($0.url, $0.cachedFileSize) }
+        if let cached { return cached }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: source.path)
+        let size = attributes?[.size] as? Int64
+        state.withLock {
+            if $0.url == source { $0.cachedFileSize = size }
         }
-
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attributes[.size] as? Int64 {
-            cachedFileSize = size
-            return size
-        }
-
-        return nil
+        return size
     }
 
     public func invalidateFileSizeCache() {
-        cachedFileSize = nil
+        state.withLock { $0.cachedFileSize = nil }
     }
 
     public func getStatusForItem() -> ImportStatus {
-        guard self.childQueueItems.count > 0 else {
+        let children = childQueueItems
+        guard !children.isEmpty else {
             //if there's no children, just return the status for this item
             return self.status
         }
 
         var current:ImportStatus = .queued
 
-        for child in self.childQueueItems {
+        for child in children {
             current = child.getStatusForItem()
             if case .partial = current {
                 break
