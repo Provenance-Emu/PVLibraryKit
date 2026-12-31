@@ -59,7 +59,7 @@ let package = Package(
     dependencies:
         [
         .package(url: "https://github.com/Provenance-Emu/PVCoreSDK.git", revision: "a703dd07edb013c47d1de81c2feca31703f44e43"),
-        .package(url: "https://github.com/Provenance-Emu/PVCoreDiscovery.git", revision: "2cd9217974299836e35ea26c720a1733651d6067"),
+        .package(url: "https://github.com/Provenance-Emu/PVCoreDiscovery.git", revision: "80d35da245f8dc27364445f7d8106ea9456eb934"),
         .package(url: "https://github.com/Provenance-Emu/PVArchiveKit.git", revision: "5a288c6228f7e46ba1e9ab6621db1b589670d7a0"),
         .package(url: "https://github.com/Provenance-Emu/PVPlists.git", exact: "1.0.0"),
         .package(url: "https://github.com/Provenance-Emu/PVFeatureFlags.git", exact: "1.0.0"),
