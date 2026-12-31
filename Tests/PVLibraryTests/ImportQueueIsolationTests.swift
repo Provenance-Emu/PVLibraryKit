@@ -43,4 +43,19 @@ struct ImportQueueIsolationTests {
         #expect(item.resolvedAssociatedFileURLs.count == 65)
         #expect(Set(item.expectedAssociatedFileNames ?? []) == Set((0..<64).map { "later-\($0).bin" }))
     }
+
+    @Test
+    func movingAStagedDirectoryRebasesLateNestedTracksOnlyInsideIt() {
+        let root = URL(fileURLWithPath: "/Imports/disc", isDirectory: true)
+        let library = URL(fileURLWithPath: "/library/disc", isDirectory: true)
+        let item = ImportQueueItem(url: root.appendingPathComponent("disc.cue"))
+        let original = root.appendingPathComponent("one.bin")
+        let moved = library.appendingPathComponent("one.bin")
+        let other = URL(fileURLWithPath: "/Imports/disc-alt/two.bin")
+        item.appendResolvedFile(original)
+        item.appendResolvedFile(root.appendingPathComponent("nested/two.bin"))
+        item.appendResolvedFile(other)
+        item.relocateResolvedFiles(from: root, to: library, verified: [original], installed: [moved])
+        #expect(item.resolvedAssociatedFileURLs == [moved, library.appendingPathComponent("nested/two.bin"), other])
+    }
 }

@@ -334,6 +334,22 @@ public final class ImportQueueItem: Identifiable, ObservableObject, Sendable {
         }
     }
 
+    /// Moving a directory also moves tracks discovered after verification.
+    func relocateResolvedFiles(from directory: URL, to destination: URL, verified: [URL], installed: [URL]) {
+        let prefix = directory.standardizedFileURL.path + "/"
+        let processed = Set(verified)
+        state.withLock { state in
+            let additions = state.resolvedAssociatedFileURLs.compactMap { url -> URL? in
+                guard !processed.contains(url) else { return nil }
+                let path = url.standardizedFileURL.path
+                guard path.hasPrefix(prefix) else { return url }
+                return destination.appendingPathComponent(String(path.dropFirst(prefix.count)))
+            }
+            var seen = Set<URL>()
+            state.resolvedAssociatedFileURLs = (installed + additions).filter { seen.insert($0).inserted }
+        }
+    }
+
     /// Only clear the names checked by this import pass.
     func removeExpectedFiles(_ names: [String]) {
         let checked = Set(names.map { $0.lowercased() })
