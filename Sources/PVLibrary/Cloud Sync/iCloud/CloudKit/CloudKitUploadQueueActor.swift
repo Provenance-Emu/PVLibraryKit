@@ -94,7 +94,18 @@ public actor CloudKitUploadQueueActor {
         }
     }
 
-    private init() {}
+    private let uploadSave: @Sendable (String) async throws -> Void
+
+    init(uploadSave: @escaping @Sendable (String) async throws -> Void = { saveStateID in
+        guard let saveState = try? await RealmContext.withRealm({ realm in
+            realm.object(ofType: PVSaveState.self, forPrimaryKey: saveStateID)?.freeze()
+        }) else {
+            throw CloudSyncError.gameNotFound("Save state \(saveStateID) not found locally")
+        }
+        try await CloudSyncManager.shared.uploadSaveState(for: saveState)
+    }) {
+        self.uploadSave = uploadSave
+    }
 
     // MARK: - Emulator session (BackgroundServiceRegistry / CloudSyncManager)
 
@@ -132,12 +143,7 @@ public actor CloudKitUploadQueueActor {
         uploadStatuses[task.id] = .queued
 
         // Sort queue by priority (high to low) and creation time (oldest first)
-        uploadQueue.sort { task1, task2 in
-            if task1.priority != task2.priority {
-                return task1.priority > task2.priority
-            }
-            return task1.createdAt < task2.createdAt
-        }
+        sortQueue()
 
         let syncLog = CloudSyncManager.syncLog
         syncLog.event(.upload, item: "rom/\(md5)", status: .pending, detail: "\(gameTitle) pri=\(priority) queue=\(uploadQueue.count)")
@@ -161,12 +167,7 @@ public actor CloudKitUploadQueueActor {
         uploadQueue.append(task)
         uploadStatuses[task.id] = .queued
 
-        uploadQueue.sort { task1, task2 in
-            if task1.priority != task2.priority {
-                return task1.priority > task2.priority
-            }
-            return task1.createdAt < task2.createdAt
-        }
+        sortQueue()
 
         let syncLog = CloudSyncManager.syncLog
         syncLog.event(.upload, item: "save/\(saveStateID)", status: .pending, detail: "\(gameTitle) pri=\(priority)")
@@ -193,6 +194,7 @@ public actor CloudKitUploadQueueActor {
             uploadStatuses[taskId] = .failed(CancellationError())
             CloudSyncManager.syncLog.event(.upload, item: "task/\(taskId)", status: .cancelled, detail: "active upload cancelled")
             updateProgress()
+            startProcessingIfNeeded()
             return true
         }
 
@@ -242,6 +244,13 @@ public actor CloudKitUploadQueueActor {
     }
 
     // MARK: - Private Implementation
+
+    private func sortQueue() {
+        uploadQueue.sort { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+            return lhs.createdAt < rhs.createdAt
+        }
+    }
 
     private func startProcessingIfNeeded() {
         guard !emulatorSessionUploadsPaused else { return }
@@ -297,12 +306,7 @@ public actor CloudKitUploadQueueActor {
                 try await romSyncer.uploadGameFile(md5: md5, filePath: filePath)
                 syncLog.event(.upload, item: "rom/\(md5)", status: .ok, detail: task.title)
             case .saveState(let saveStateID):
-                guard let saveState = try? await RealmContext.withRealm({ realm in
-                    realm.object(ofType: PVSaveState.self, forPrimaryKey: saveStateID)?.freeze()
-                }) else {
-                    throw CloudSyncError.gameNotFound("Save state \(saveStateID) not found locally")
-                }
-                try await CloudSyncManager.shared.uploadSaveState(for: saveState)
+                try await uploadSave(saveStateID)
                 syncLog.event(.upload, item: "save/\(saveStateID)", status: .ok, detail: task.title)
             }
 
@@ -310,6 +314,21 @@ public actor CloudKitUploadQueueActor {
             uploadStatuses[task.id] = .completed
             activeUploads.removeValue(forKey: task.id)
 
+        } catch CloudSyncError.pausedForEmulation {
+            // A pause may arrive after dequeue. Keep the original ID and priority,
+            // unless the user already cancelled this in-flight upload.
+            guard activeUploads.removeValue(forKey: task.id) != nil, !Task.isCancelled else { return }
+            uploadStatuses[task.id] = .queued
+            uploadQueue.append(task)
+            sortQueue()
+            updateProgress()
+            if !emulatorSessionUploadsPaused {
+                // Resume may have raced the response. Avoid a tight loop while the
+                // main actor hands off its latest gameplay/launch pause state.
+                try? await Task.sleep(for: .milliseconds(500))
+                startProcessingIfNeeded()
+            }
+            return
         } catch {
             // Mark as failed
             uploadStatuses[task.id] = .failed(error)

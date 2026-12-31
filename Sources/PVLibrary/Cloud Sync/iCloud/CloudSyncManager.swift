@@ -964,8 +964,10 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         guard let title = saveState.game?.title else { throw CloudSyncError.gameNotFound(saveState.id) }
         let saveState = saveState.realm == nil || saveState.isFrozen ? saveState : saveState.freeze()
 
-        // Check if sync is allowed based on current conditions
+        // The queue must retain work if a launch or gameplay starts after dequeue.
+        if await MainActor.run(body: { shouldYieldSync }) { throw CloudSyncError.pausedForEmulation }
         guard await shouldAllowSync() else {
+            if await MainActor.run(body: { shouldYieldSync }) { throw CloudSyncError.pausedForEmulation }
             DLOG("Sync not allowed due to current conditions, skipping save state upload")
             return
         }
@@ -2326,6 +2328,7 @@ extension CloudSyncManager: PausableService {
         guard !activePauseReasons.contains(reason) else { return }
         let wasRunning = activePauseReasons.isEmpty
         activePauseReasons.insert(reason)
+        if reason == .emulation || reason == .gameLaunch { refreshUploadPauseState() }
 
         guard wasRunning else { return }
 
@@ -2355,16 +2358,13 @@ extension CloudSyncManager: PausableService {
         romsSyncer?.workQueue?.isSuspended = true
         saveStatesSyncer?.workQueue?.isSuspended = true
         biosSyncer?.workQueue?.isSuspended = true
-
-        if reason == .emulation {
-            Task { await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(true) }
-        }
     }
 
     @MainActor
     public func resume(reason: ServiceLifecycleReason) {
         guard activePauseReasons.contains(reason) else { return }
         activePauseReasons.remove(reason)
+        if reason == .emulation || reason == .gameLaunch { refreshUploadPauseState() }
 
         guard activePauseReasons.isEmpty else {
             ILOG("CloudSyncManager: Cleared reason \(reason.rawValue) but still paused for: \(activePauseReasons.map(\.rawValue))")
@@ -2389,9 +2389,12 @@ extension CloudSyncManager: PausableService {
         if Defaults[.iCloudSync] {
             startMetadataBootstrap(reason: "resume-\(reason.rawValue)")
         }
+    }
 
-        if reason == .emulation {
-            Task { await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(false) }
+    @MainActor
+    private func refreshUploadPauseState() {
+        Task { @MainActor in
+            await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(shouldYieldSync)
         }
     }
 }
