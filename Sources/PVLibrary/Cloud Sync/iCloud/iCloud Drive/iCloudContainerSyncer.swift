@@ -439,7 +439,7 @@ public class iCloudContainerSyncer: iCloudTypeSyncer {
             do {
                 totalMoved += 1
                 DLOG("#\(totalMoved) Trying to move \(currentItem.pathDecoded) to \(destination.pathDecoded)")
-                await try moveClosure(currentItem, destination)
+                try await moveClosure(currentItem, destination)
                 await insertUploadedFileClosure?(destination)
             } catch {
                 // Try fallback: remove "Documents" from the destination path and try again
@@ -457,7 +457,7 @@ public class iCloudContainerSyncer: iCloudTypeSyncer {
                             try fileManager.createDirectory(atPath: fallbackParent.pathDecoded, withIntermediateDirectories: true)
                         }
 
-                        await try moveClosure(currentItem, fallbackDestination)
+                        try await moveClosure(currentItem, fallbackDestination)
                         await insertUploadedFileClosure?(fallbackDestination)
                         DLOG("#\(totalMoved) Fallback move succeeded to \(fallbackDestination.pathDecoded)")
                     } catch {

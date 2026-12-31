@@ -103,7 +103,7 @@ public class iCloudRomsSyncer: iCloudContainerSyncer {
         else {
             return
         }
-        guard await getGameStatus(of: file) == .gameDoesNotExist
+        guard getGameStatus(of: file) == .gameDoesNotExist
         else {
             DLOG("\(file) already exists in database. skipping...")
             if MultiFileSetArrivals.isIndex(file) {
