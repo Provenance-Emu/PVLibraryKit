@@ -43,8 +43,7 @@ ObservableObject {
     }
     
     public init(fromSet set: Set<T>) async {
-        self.init()
-        self.set.formUnion(set)
+        self.set = set
         countSubject.send(set.count)
     }
     
