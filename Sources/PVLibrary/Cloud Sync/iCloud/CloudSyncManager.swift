@@ -471,20 +471,6 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         }
     }
 
-    /// Delete local save state file after successful upload
-    private func deleteLocalSaveStateFile(_ saveState: PVSaveState) async {
-        guard shouldDeleteLocalAfterUpload() else { return }
-
-        do {
-            if let fileURL = saveState.file?.url {
-                try await FileManager.default.removeItem(at: fileURL)
-                DLOG("Deleted local save state file: \(fileURL.lastPathComponent)")
-            }
-        } catch {
-            Self.syncLog.event(.delete, item: "save-state/local-file", status: .failed, detail: error.localizedDescription)
-        }
-    }
-
     /// Format byte count into human-readable string
     private func formatByteCount(_ byteCount: Int64) -> String {
         let formatter = ByteCountFormatter()
@@ -968,8 +954,13 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
             return
         }
 
-        // Check if sync is allowed based on current conditions
+        guard let title = saveState.game?.title else { throw CloudSyncError.gameNotFound(saveState.id) }
+        let saveState = saveState.realm == nil || saveState.isFrozen ? saveState : saveState.freeze()
+
+        // The queue must retain work if a launch or gameplay starts after dequeue.
+        if await MainActor.run(body: { shouldYieldSync }) { throw CloudSyncError.pausedForEmulation }
         guard await shouldAllowSync() else {
+            if await MainActor.run(body: { shouldYieldSync }) { throw CloudSyncError.pausedForEmulation }
             DLOG("Sync not allowed due to current conditions, skipping save state upload")
             return
         }
@@ -989,32 +980,36 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
             }
         }
 
-        updateSyncStatus(.uploading, info: ["type": "Save State", "game": saveState.game.title])
+        updateSyncStatus(.uploading, info: ["type": "Save State", "game": title])
 
         var retryCount = 0
         let maxRetries = shouldRetryFailedUploads() ? getMaxRetryAttempts() : 1
 
         while retryCount < maxRetries {
             do {
-                // Use the direct async method from CloudKitSaveStatesSyncer
-                try await saveStatesSyncer.uploadSaveState(for: saveState)
-                DLOG("Successfully uploaded save state for game: \(saveState.game.title)")
+                try await SaveStateUpload.perform(
+                    saveStatesSyncer.uploadSaveState(for: saveState),
+                    localFile: saveState.file?.url,
+                    deleteAfterUpload: shouldDeleteLocalAfterUpload
+                )
+                DLOG("Successfully uploaded save state for game: \(title)")
 
                 // Show notification if enabled
                 if shouldShowSyncNotifications() {
-                    await showSyncNotification(message: "Uploaded save state for: \(saveState.game.title)")
-                }
-
-                // Delete local file if requested by user
-                if shouldDeleteLocalAfterUpload() {
-                    await deleteLocalSaveStateFile(saveState)
+                    await showSyncNotification(message: "Uploaded save state for: \(title)")
                 }
 
                 updateSyncStatus(.idle)
                 return
+            } catch CloudSyncError.pausedForEmulation {
+                updateSyncStatus(.idle)
+                throw CloudSyncError.pausedForEmulation
+            } catch is CancellationError {
+                updateSyncStatus(.idle)
+                throw CancellationError()
             } catch {
                 retryCount += 1
-                Self.syncLog.event(.upload, item: "save-state/\(saveState.game.title)", status: .failed, detail: "attempt \(retryCount)/\(maxRetries): \(error.localizedDescription)")
+                Self.syncLog.event(.upload, item: "save-state/\(title)", status: .failed, detail: "attempt \(retryCount)/\(maxRetries): \(error.localizedDescription)")
 
                 if retryCount >= maxRetries {
                     updateSyncStatus(.error(error))
@@ -2327,6 +2322,7 @@ extension CloudSyncManager: PausableService {
         guard !activePauseReasons.contains(reason) else { return }
         let wasRunning = activePauseReasons.isEmpty
         activePauseReasons.insert(reason)
+        if reason == .emulation || reason == .gameLaunch { refreshUploadPauseState() }
 
         guard wasRunning else { return }
 
@@ -2356,16 +2352,13 @@ extension CloudSyncManager: PausableService {
         romsSyncer?.workQueue?.isSuspended = true
         saveStatesSyncer?.workQueue?.isSuspended = true
         biosSyncer?.workQueue?.isSuspended = true
-
-        if reason == .emulation {
-            Task { await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(true) }
-        }
     }
 
     @MainActor
     public func resume(reason: ServiceLifecycleReason) {
         guard activePauseReasons.contains(reason) else { return }
         activePauseReasons.remove(reason)
+        if reason == .emulation || reason == .gameLaunch { refreshUploadPauseState() }
 
         guard activePauseReasons.isEmpty else {
             ILOG("CloudSyncManager: Cleared reason \(reason.rawValue) but still paused for: \(activePauseReasons.map(\.rawValue))")
@@ -2390,9 +2383,12 @@ extension CloudSyncManager: PausableService {
         if Defaults[.iCloudSync] {
             startMetadataBootstrap(reason: "resume-\(reason.rawValue)")
         }
+    }
 
-        if reason == .emulation {
-            Task { await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(false) }
+    @MainActor
+    private func refreshUploadPauseState() {
+        Task { @MainActor in
+            await CloudKitUploadQueueActor.shared.setEmulatorSessionUploadsPaused(shouldYieldSync)
         }
     }
 }
