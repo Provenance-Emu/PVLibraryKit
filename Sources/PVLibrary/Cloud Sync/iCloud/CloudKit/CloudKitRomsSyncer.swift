@@ -70,29 +70,11 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
 
     // Execute async work on the configured queue so suspension/cancellation during emulation is honored.
     private func runOnQueue<T>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        guard let queue = workQueue else {
-            return try await work()
+        if let queue = workQueue, !(await queue.admitCloudSyncWork()) {
+            throw CloudSyncError.genericError("Operation cancelled")
         }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let op = BlockOperation()
-            op.addExecutionBlock { [weak op] in
-                guard let op, !op.isCancelled else {
-                    continuation.resume(throwing: CloudSyncError.genericError("Operation cancelled"))
-                    return
-                }
-                Task {
-                    do {
-                        if Task.isCancelled { throw CloudSyncError.genericError("Task cancelled") }
-                        let result = try await work()
-                        continuation.resume(returning: result)
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-            queue.addOperation(op)
-        }
+        try Task.checkCancellation()
+        return try await work()
     }
 
     @inline(__always)
@@ -3388,24 +3370,8 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
         return await metadataOnlyGate.run { [weak self] in
             guard let self else { return 0 }
 
-            if let queue = self.workQueue {
-                return await withCheckedContinuation { continuation in
-                    let op = BlockOperation()
-                    op.addExecutionBlock { [weak self, weak op] in
-                        guard let self, let op, !op.isCancelled else {
-                            continuation.resume(returning: 0)
-                            return
-                        }
-                        Task {
-                            let result = await self.syncMetadataOnlyBody()
-                            continuation.resume(returning: result)
-                        }
-                    }
-                    queue.addOperation(op)
-                }
-            } else {
-                return await self.syncMetadataOnlyBody()
-            }
+            if let queue = self.workQueue, !(await queue.admitCloudSyncWork()) { return 0 }
+            return await self.syncMetadataOnlyBody()
         }
     }
 

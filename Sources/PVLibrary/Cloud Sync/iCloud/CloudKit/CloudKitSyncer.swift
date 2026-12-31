@@ -89,29 +89,11 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
     /// This allows all IO (network/file) to be serialized/suspended with emulation pauses.
     @discardableResult
     internal func runOnQueue<T>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        guard let queue = workQueue else {
-            return try await work()
+        if let queue = workQueue, !(await queue.admitCloudSyncWork()) {
+            throw CloudSyncError.genericError("Operation cancelled")
         }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let op = BlockOperation()
-            op.addExecutionBlock { [weak op] in
-                guard let op, !op.isCancelled else {
-                    continuation.resume(throwing: CloudSyncError.genericError("Operation cancelled"))
-                    return
-                }
-                Task {
-                    do {
-                        if Task.isCancelled { throw CloudSyncError.genericError("Task cancelled") }
-                        let result = try await work()
-                        continuation.resume(returning: result)
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-            queue.addOperation(op)
-        }
+        try Task.checkCancellation()
+        return try await work()
     }
 
     // File type extensions
@@ -382,26 +364,11 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
     /// - Returns: An array of CKRecord objects matching the type and directory.
     internal func fetchAllRecords(recordType: String? = nil, directory: String? = nil) async throws -> [CKRecord] {
         if let queue = workQueue {
-            return try await withCheckedThrowingContinuation { continuation in
-                let op = BlockOperation()
-                op.addExecutionBlock { [weak self, weak op] in
-                    guard let self, let op, !op.isCancelled else {
-                        continuation.resume(throwing: CloudSyncError.genericError("Operation cancelled"))
-                        return
-                    }
-                    Task {
-                        do {
-                            if Task.isCancelled || CloudSyncManager.shared.isPausedForEmulation {
-                                throw CloudSyncError.pausedForEmulation
-                            }
-                            let result = try await self.fetchAllRecords(recordType: recordType, directory: directory, bypassQueue: true)
-                            continuation.resume(returning: result)
-                        } catch {
-                            continuation.resume(throwing: error)
-                        }
-                    }
-                }
-                queue.addOperation(op)
+            guard await queue.admitCloudSyncWork() else {
+                throw CloudSyncError.genericError("Operation cancelled")
+            }
+            if await CloudSyncManager.shared.isPausedForEmulation {
+                throw CloudSyncError.pausedForEmulation
             }
         }
 
@@ -905,24 +872,13 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
     ///   - filename: The filename
     ///   - record: The CloudKit record
     private func downloadFile(from fileURL: URL, to directory: String, filename: String, record: CKRecord) async {
-        if let queue = workQueue {
-            await withCheckedContinuation { continuation in
-                let op = BlockOperation()
-                op.addExecutionBlock { [weak self, weak op] in
-                    guard let self, let op, !op.isCancelled else {
-                        continuation.resume()
-                        return
-                    }
-                    Task {
-                        await self.downloadFileBody(from: fileURL, to: directory, filename: filename, record: record)
-                        continuation.resume()
-                    }
-                }
-                queue.addOperation(op)
-            }
-        } else {
-            await downloadFileBody(from: fileURL, to: directory, filename: filename, record: record)
-        }
+        if let queue = workQueue, !(await queue.admitCloudSyncWork()) { return }
+        await downloadFileBody(from: fileURL, to: directory, filename: filename, record: record)
+    }
+
+    @MainActor
+    private func notifyDownload(at url: URL) {
+        notificationCenter.post(name: iCloudDriveSync.iCloudFileDownloaded, object: self, userInfo: ["fileURL": url])
     }
 
     private func downloadFileBody(from fileURL: URL, to directory: String, filename: String, record: CKRecord) async {
@@ -995,9 +951,7 @@ public class CloudKitSyncer: SyncProvider { // swiftlint:disable:this type_body_
             await createDatabaseEntryFromRecord(record, directory: directory, filename: filename, isDownloaded: true)
 
             // Send notification for UI update
-            DispatchQueue.main.async {
-                self.notificationCenter.post(name: iCloudDriveSync.iCloudFileDownloaded, object: self, userInfo: ["fileURL": destinationURL])
-            }
+            await notifyDownload(at: destinationURL)
             success = true
         } catch {
             CloudSyncManager.syncLog.event(.download, item: "cloudkit/\(filename)", status: .failed, detail: error.localizedDescription)

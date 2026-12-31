@@ -1043,24 +1043,8 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
     /// - Returns: Number of records processed.
     @discardableResult
     public func syncMetadataOnly() async -> Int {
-        if let queue = workQueue {
-            return await withCheckedContinuation { continuation in
-                let op = BlockOperation()
-                op.addExecutionBlock { [weak self, weak op] in
-                    guard let self, let op, !op.isCancelled else {
-                        continuation.resume(returning: 0)
-                        return
-                    }
-                    Task {
-                        let result = await self.syncMetadataOnlyBody()
-                        continuation.resume(returning: result)
-                    }
-                }
-                queue.addOperation(op)
-            }
-        } else {
-            return await syncMetadataOnlyBody()
-        }
+        if let queue = workQueue, !(await queue.admitCloudSyncWork()) { return 0 }
+        return await syncMetadataOnlyBody()
     }
 
     private func syncMetadataOnlyBody() async -> Int {
