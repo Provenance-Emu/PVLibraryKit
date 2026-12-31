@@ -441,24 +441,26 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
         let saveDuration = Date().timeIntervalSince(saveStartTime)
         DLOG("finishUpdateOrImport: Successfully saved game: \(romPath) in \(String(format: "%.2f", saveDuration))s")
 
-        // Commit before scheduling lookups. Both mirrors run in order so a slow initial
-        // Spotlight or SwiftData write cannot overwrite newly downloaded metadata.
+        // Start lookup as soon as Realm commits. Only the second mirror needs to wait
+        // for the first so a slow secondary store cannot overwrite enriched metadata.
         let lookup = self.lookup
         Task.detached(priority: .utility) {
             let service = GameImporterDatabaseService(lookup: lookup, gameImporterFileService: GameImporterFileService())
-            await service.mirror(saved)
+            async let initialMirror: Void = Self.mirror(saved)
             do {
-                try await service.enrich(saved, indexFileMD5: indexFileMD5)
+                let updated = try await service.enrich(saved, indexFileMD5: indexFileMD5)
+                await initialMirror
+                if let updated { await Self.mirror(updated) }
             } catch {
                 WLOG("finishUpdateOrImport: Deferred metadata update failed: \(error.localizedDescription)")
             }
         }
     }
 
-    private func enrich(_ saved: FrozenImportGame, indexFileMD5: String?) async throws {
+    private func enrich(_ saved: FrozenImportGame, indexFileMD5: String?) async throws -> FrozenImportGame? {
         // Games without a URL or metadata lookup are handled by ArtworkSearchQueue.
         let needsArtwork = saved.game.originalArtworkFile == nil && !saved.game.originalArtworkURL.isEmpty
-        guard saved.game.requiresSync || needsArtwork else { return }
+        guard saved.game.requiresSync || needsArtwork else { return nil }
         var draft = saved.makeDraft()
         if draft.requiresSync {
             draft = try await getUpdatedGameInfo(for: draft, forceRefresh: true, indexFileMD5: indexFileMD5)
@@ -467,10 +469,9 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
             draft = await getArtwork(forGame: draft)
         }
         let changes = ImportedGameMetadata(draft)
-        let updated = try await RealmContext.withBackgroundRealm { realm in
+        return try await RealmContext.withBackgroundRealm { realm in
             try saved.applying(changes, in: realm)
         }
-        if let updated { await mirror(updated) }
     }
 
     @discardableResult
@@ -864,7 +865,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
     }
 
     // Optional mirroring/indexing must not hold the import queue open if a secondary store stalls.
-    private func mirror(_ snapshot: FrozenImportGame) async {
+    private static func mirror(_ snapshot: FrozenImportGame) async {
         await GameImporterSwiftDataBridge.shared?.saveGame(snapshot.game)
         #if canImport(CoreSpotlight) && (os(iOS) || os(macOS) || targetEnvironment(macCatalyst))
         await indexGameInSpotlight(snapshot.game)
@@ -873,7 +874,7 @@ class GameImporterDatabaseService : GameImporterDatabaseServicing {
 
     #if canImport(CoreSpotlight) && (os(iOS) || os(macOS) || targetEnvironment(macCatalyst))
     /// Index a single game in CoreSpotlight so it appears in Siri / Spotlight search.
-    private func indexGameInSpotlight(_ game: PVGame) async {
+    private static func indexGameInSpotlight(_ game: PVGame) async {
         guard !game.md5Hash.isEmpty else {
             WLOG("Spotlight: Skipping game with empty md5Hash: \(game.title)")
             return
