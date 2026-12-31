@@ -47,14 +47,14 @@ public actor CloudSyncErrorHandler: SyncErrorHandler {
     /// Get all error summaries
     public var allErrorSummaries: [String] {
         get async throws {
-            await try errors.map { $0.summary }
+            try await errors.map { $0.summary }
         }
     }
     
     /// Get all full errors
     public var allFullErrors: [String] {
         get async throws {
-            await try errors.map { "\($0.error)" }
+            try await errors.map { "\($0.error)" }
         }
     }
     

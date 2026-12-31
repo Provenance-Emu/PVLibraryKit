@@ -353,7 +353,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
         #if os(macOS)
         let deviceIdentifier = Host.current().name ?? "Unknown macOS"
         #else
-        let deviceIdentifier = UIDevice.current.name
+        let deviceIdentifier = await MainActor.run { UIDevice.current.name }
         #endif
 
         let recordID = CloudKitSchema.RecordIDGenerator.romRecordID(md5: md5)
@@ -1878,7 +1878,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
         #if os(macOS)
         let deviceIdentifier = Host.current().name ?? "Unknown macOS"
         #else
-        let deviceIdentifier = UIDevice.current.name
+        let deviceIdentifier = await MainActor.run { UIDevice.current.name }
         #endif
         record[CloudKitSchema.ROMFields.lastModifiedDevice] = deviceIdentifier
 
@@ -1959,7 +1959,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
         #if os(macOS)
         let deviceIdentifier = Host.current().name ?? "Unknown macOS"
         #else
-        let deviceIdentifier = UIDevice.current.name
+        let deviceIdentifier = await MainActor.run { UIDevice.current.name }
         #endif
         record[CloudKitSchema.ROMFields.lastModifiedDevice] = deviceIdentifier
 

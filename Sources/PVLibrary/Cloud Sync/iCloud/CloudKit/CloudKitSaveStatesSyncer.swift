@@ -591,7 +591,8 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     record[CloudKitSchema.SaveStateFields.lastUploadedDate] = saveState.date
                     record[CloudKitSchema.SaveStateFields.fileSize] = self.getFileSize(from: localURL)
                     #if canImport(UIKit)
-                    record[CloudKitSchema.SaveStateFields.lastModifiedDevice] = UIDevice.current.identifierForVendor?.uuidString
+                    let deviceID = await MainActor.run { UIDevice.current.identifierForVendor?.uuidString }
+                        record[CloudKitSchema.SaveStateFields.lastModifiedDevice] = deviceID
                     #endif
 
                     // Create asset from save state file
@@ -1862,7 +1863,7 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
 
                     for saveState in saveStatesNeedingUpload {
                         // Upload each save state
-                        let uploadResult = await self.uploadSaveState(for: saveState).asObservable().asSingle().asCompletable()
+                        let uploadResult = self.uploadSaveState(for: saveState).asObservable().asSingle().asCompletable()
                         try await uploadResult.toAsync()
                     }
 
@@ -1900,7 +1901,7 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
 
                     for saveState in saveStatesNeedingDownload {
                         // Download each save state
-                        let downloadResult = await self.downloadSaveState(for: saveState).asObservable().asSingle().asCompletable()
+                        let downloadResult = self.downloadSaveState(for: saveState).asObservable().asSingle().asCompletable()
                         try await downloadResult.toAsync()
                     }
 
@@ -1935,11 +1936,11 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     try await loadResult.toAsync()
 
                     // Upload all local save states that haven't been uploaded
-                    let uploadResult = await self.uploadAllSaveStates()
+                    let uploadResult = self.uploadAllSaveStates()
                     try await uploadResult.toAsync()
 
                     // Download all save states that need downloading
-                    let downloadResult = await self.downloadAllSaveStates()
+                    let downloadResult = self.downloadAllSaveStates()
                     try await downloadResult.toAsync()
 
                     DLOG("Completed complete save states sync")

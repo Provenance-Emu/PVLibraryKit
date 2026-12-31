@@ -89,7 +89,7 @@ public actor SyncTaskQueueCoordinator {
             return nil
         }
 
-        let defaultPriority = await queue.defaultPriority
+        let defaultPriority = queue.defaultPriority
         let task = SyncTask(
             kind: kind,
             priority: priority ?? defaultPriority,
