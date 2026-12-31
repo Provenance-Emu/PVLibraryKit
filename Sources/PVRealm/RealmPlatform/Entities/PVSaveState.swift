@@ -38,11 +38,8 @@ public final class PVSaveState: RealmSwift.Object, Identifiable, Filed, LocalFil
     
     @Persisted public var createdWithCoreVersion: String!
 
-    /// Cache for size calculations, protected by ``sizeCacheLock``.
-    nonisolated(unsafe) private static var sizeCache = [String: UInt64]()
-    /// Thread-safe guard for `sizeCache`. Uses `OSAllocatedUnfairLock` (iOS 16+) for
-    /// lower overhead than `NSLock` and guaranteed deadlock-free `withLock` semantics.
-    private static let sizeCacheLock = OSAllocatedUnfairLock<Void>()
+    /// Keep the dictionary inside its lock so access never requires unsafe isolation.
+    private static let sizeCache = OSAllocatedUnfairLock(initialState: [String: UInt64]())
 
     public convenience init(withGame game: PVGame, core: PVCore, file: PVFile, date: Date = Date(), image: PVImageFile? = nil, isAutosave: Bool = false, isPinned: Bool = false, isFavorite: Bool = false, userDescription: String? = nil, createdWithCoreVersion: String? = nil) {
         self.init()
@@ -66,8 +63,9 @@ public final class PVSaveState: RealmSwift.Object, Identifiable, Filed, LocalFil
 public extension PVSaveState {
     /// Synchronous size calculation - returns the combined size of the save state file and image
     var size: UInt64 {
+        let saveID = id
         // Check cache first
-        if let cachedSize = PVSaveState.sizeCacheLock.withLock({ PVSaveState.sizeCache[id] }) {
+        if let cachedSize = PVSaveState.sizeCache.withLock({ $0[saveID] }) {
             return cachedSize
         }
 
@@ -75,44 +73,36 @@ public extension PVSaveState {
         let calculatedSize = (file?.size ?? 0) + (image?.size ?? 0)
 
         // Store in cache
-        PVSaveState.sizeCacheLock.withLock { PVSaveState.sizeCache[id] = calculatedSize }
+        PVSaveState.sizeCache.withLock { $0[saveID] = calculatedSize }
 
         return calculatedSize
     }
 
     /// Asynchronous size calculation - calculates the size on a background thread
     /// - Returns: The combined size of the save state file and image
-    func sizeAsync() async -> UInt64 {
-        // Check cache first (synchronously)
-        if let cachedSize = PVSaveState.sizeCacheLock.withLock({ PVSaveState.sizeCache[id] }) {
+    func sizeAsync(isolation: isolated (any Actor)? = #isolation) async -> UInt64 {
+        let saveID = id
+        if let cachedSize = PVSaveState.sizeCache.withLock({ $0[saveID] }) {
             return cachedSize
         }
 
-        @ThreadSafe var threadsafeSelf: PVSaveState? = self
-        /// Use Task to move the calculation to a background thread
-        let calculatedSize: UInt64 = await Task.detached(priority: .utility) { [weak threadsafeSelf] () -> UInt64 in
-            guard let threadsafeSelf = threadsafeSelf else { return 0 }
-
-            /// Calculate the size on a background thread
-            let fileSize = threadsafeSelf.file?.size ?? 0
-            let imageSize = threadsafeSelf.image?.size ?? 0
-
-            return fileSize + imageSize
+        // Snapshot Realm fields on the caller's executor before moving filesystem reads off it.
+        let sources = [file, image].compactMap { $0?.sizeSource }
+        let calculatedSize = await Task.detached(priority: .utility) {
+            sources.reduce(UInt64.zero) { $0 + ($1.bytes ?? 0) }
         }.value
-
-        // Store in cache
-        PVSaveState.sizeCacheLock.withLock { PVSaveState.sizeCache[id] = UInt64(calculatedSize) }
-
+        PVSaveState.sizeCache.withLock { $0[saveID] = calculatedSize }
         return calculatedSize
     }
 
     /// Clear the size cache for this save state
     func clearSizeCache() {
-        PVSaveState.sizeCacheLock.withLock { PVSaveState.sizeCache.removeValue(forKey: id) }
+        let saveID = id
+        _ = PVSaveState.sizeCache.withLock { $0.removeValue(forKey: saveID) }
     }
 
     /// Clear the entire size cache
     static func clearAllSizeCaches() {
-        PVSaveState.sizeCacheLock.withLock { PVSaveState.sizeCache.removeAll() }
+        PVSaveState.sizeCache.withLock { $0.removeAll() }
     }
 }
