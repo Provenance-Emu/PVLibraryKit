@@ -5,6 +5,14 @@ import Testing
 @testable import PVLibrary
 
 struct BIOSWatcherTests {
+    @Test @MainActor
+    func missingDatabaseDoesNotCrashStartupScan() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".realm")
+        let config = Realm.Configuration(fileURL: url, readOnly: true)
+        #expect(BIOSWatcher.missingNames(configuration: config).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test
     func matchUsesCanonicalKeyAndKeepsInputOrder() {
         let files = ["two.bin", "ignore.bin", "ONE.BIN"].map { URL(fileURLWithPath: "/bios/\($0)") }

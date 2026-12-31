@@ -194,7 +194,7 @@ public final class BIOSWatcher: ObservableObject {
     /// Updates a PVBIOS entry with a new file
     @MainActor
     public func updateBIOSEntry(_ bios: PVBIOS, withFileAt fileURL: URL) throws {
-        let realm = RomDatabase.sharedInstance.realm
+        let realm = try Realm()
         try realm.write {
             if let thawedBios = bios.thaw() {
                 let biosFile = PVFile(withURL: fileURL)
@@ -207,14 +207,15 @@ public final class BIOSWatcher: ObservableObject {
 
     /// Process a collection of potential BIOS files
     public func processBIOSFiles(_ files: [URL]) async {
-        let names = await MainActor.run {
-            Array(RomDatabase.sharedInstance.realm.objects(PVBIOS.self).filter("file == nil").map(\.expectedFilename))
-        }
+        let names = await Self.missingNames()
         let matches = Self.matches(files, missing: names)
         guard !matches.isEmpty, !Task.isCancelled else { return }
         await MainActor.run {
             ILOG("Processing \(matches.count) BIOS file matches")
-            let realm = RomDatabase.sharedInstance.realm
+            guard let realm = try? Realm() else {
+                ELOG("Could not open Realm to attach BIOS files")
+                return
+            }
             for (name, file) in matches {
                 guard !Task.isCancelled else { return }
                 do {
@@ -223,6 +224,17 @@ public final class BIOSWatcher: ObservableObject {
                     ELOG("Failed to update BIOS entry for \(file.lastPathComponent): \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    @MainActor
+    static func missingNames(configuration: Realm.Configuration = .defaultConfiguration) -> [String] {
+        do {
+            let realm = try Realm(configuration: configuration)
+            return Array(realm.objects(PVBIOS.self).filter("file == nil").map(\.expectedFilename))
+        } catch {
+            ELOG("Could not open Realm to scan BIOS files: \(error)")
+            return []
         }
     }
 
@@ -315,9 +327,11 @@ public final class BIOSWatcher: ObservableObject {
     /// Filters files to find ones not already attached to BIOS entries
     private func filterNewFiles(_ files: [URL]) async -> [URL] {
         // Get realm and BIOS entries on the main thread
-        let attached = await MainActor.run {
-            Set(RomDatabase.sharedInstance.realm.objects(PVBIOS.self).compactMap { $0.file?.fileName })
+        let attached = await MainActor.run { () -> Set<String>? in
+            guard let realm = try? Realm() else { return nil }
+            return Set(realm.objects(PVBIOS.self).compactMap { $0.file?.fileName })
         }
+        guard let attached else { return [] }
         return files.filter { !attached.contains($0.lastPathComponent) }
     }
 
