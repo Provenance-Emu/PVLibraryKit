@@ -10,6 +10,7 @@ struct BIOSWatcherTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".realm")
         let config = Realm.Configuration(fileURL: url, readOnly: true)
         #expect(BIOSWatcher.missingNames(configuration: config).isEmpty)
+        #expect(BIOSWatcher.attachedNames(configuration: config) == nil)
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
@@ -30,6 +31,8 @@ struct BIOSWatcherTests {
         let file = URL(fileURLWithPath: "/bios/one.bin")
         try BIOSWatcher.attachIfMissing("One.bin", file: file, in: realm)
         #expect(bios.isDownloaded)
+        #expect(BIOSWatcher.attachedNames(configuration: realm.configuration) == ["one.bin"])
+        #expect(BIOSWatcher.missingNames(configuration: realm.configuration).isEmpty)
         #expect(bios.file?.fileName == "one.bin")
         try BIOSWatcher.attachIfMissing("One.bin", file: URL(fileURLWithPath: "/bios/other.bin"), in: realm)
         #expect(bios.file?.fileName == "one.bin")
