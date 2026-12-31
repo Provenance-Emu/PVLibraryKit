@@ -555,7 +555,7 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     // queue.
                     if await MainActor.run(body: { CloudSyncManager.shared.shouldYieldSync }) {
                         CloudSyncManager.syncLog.event(.skip, item: "save/upload", status: .skipped, detail: "yielding for critical work")
-                        observer(.completed)
+                        observer(.error(CloudSyncError.pausedForEmulation))
                         return
                     }
 
@@ -563,6 +563,7 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                     guard let game = saveState.game else {
                         // Game unlinked for whatever reason
                         WLOG("SaveState missing game, skipping.")
+                        observer(.error(CloudSyncError.gameNotFound(saveState.id)))
                         return
                     }
                     let systemPath = (game.systemIdentifier as NSString)
