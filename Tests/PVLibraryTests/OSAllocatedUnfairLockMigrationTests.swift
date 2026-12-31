@@ -129,20 +129,19 @@ struct OSAllocatedUnfairLockMigrationTests {
     // MARK: Void-state lock (guard-only usage)
 
     /// `OSAllocatedUnfairLock<Void>` should protect side-effectful operations.
-    @Test("Void-state lock serializes side effects")
-    func voidStateLockSerializesSideEffects() async {
-        let lock = OSAllocatedUnfairLock<Void>()
-        var sharedArray: [Int] = []
+    @Test("Lock serializes concurrent array appends")
+    func lockSerializesConcurrentAppends() async {
+        let lock = OSAllocatedUnfairLock(initialState: [Int]())
 
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<200 {
                 group.addTask {
-                    lock.withLock { sharedArray.append(i) }
+                    lock.withLock { $0.append(i) }
                 }
             }
         }
 
-        #expect(sharedArray.count == 200)
+        #expect(lock.withLock { $0.sorted() } == Array(0..<200))
     }
 
     // MARK: CloudKitRemoteApplyGuard pattern (nesting depth)
@@ -192,25 +191,24 @@ struct OSAllocatedUnfairLockMigrationTests {
     /// under concurrent reads and writes — analogous to PVSaveState.sizeCache.
     @Test("Cache dictionary is safe under concurrent read/write")
     func cacheDictionaryIsSafeUnderConcurrentAccess() async {
-        let lock = OSAllocatedUnfairLock<Void>()
-        var cache: [Int: Int] = [:]
+        let lock = OSAllocatedUnfairLock(initialState: [Int: Int]())
         let count = 300
 
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<count {
                 // Writer
                 group.addTask {
-                    lock.withLock { cache[i] = i * 2 }
+                    lock.withLock { $0[i] = i * 2 }
                 }
                 // Reader — may read a partially populated cache but must not crash
                 group.addTask {
-                    _ = lock.withLock { cache[i] }
+                    _ = lock.withLock { $0[i] }
                 }
             }
         }
 
         // Every key written by a writer should be present
-        lock.withLock {
+        lock.withLock { cache in
             for i in 0..<count {
                 #expect(cache[i] == i * 2)
             }
