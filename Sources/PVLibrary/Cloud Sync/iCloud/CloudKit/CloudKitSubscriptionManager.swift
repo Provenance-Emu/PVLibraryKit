@@ -39,10 +39,7 @@ public class CloudKitSubscriptionManager {
     private var notificationTokens: [NSObjectProtocol] = []
 
     /// Track recently processed record IDs to prevent duplicate processing.
-    /// Protected by `recentlyProcessedLock` via `withLock`.
-    private var recentlyProcessedRecords: Set<String> = []
-    /// Thread-safe guard for `recentlyProcessedRecords`. Uses `OSAllocatedUnfairLock` (iOS 16+).
-    private let recentlyProcessedLock = OSAllocatedUnfairLock<Void>()
+    private let recentlyProcessedRecords = OSAllocatedUnfairLock(initialState: Set<String>())
     private let recordProcessingCooldown: TimeInterval = 30 // seconds
 
     // MARK: - Initialization
@@ -337,16 +334,12 @@ public class CloudKitSubscriptionManager {
     /// - Returns: `true` if the record was already processed within the cooldown window; `false` otherwise.
     private func wasRecentlyProcessed(_ recordID: CKRecord.ID) -> Bool {
         let key = recordID.recordName
-        let alreadyProcessed = recentlyProcessedLock.withLock {
-            guard !recentlyProcessedRecords.contains(key) else { return true }
-            recentlyProcessedRecords.insert(key)
-            return false
-        }
-        guard !alreadyProcessed else { return true }
+        let inserted = recentlyProcessedRecords.withLock { $0.insert(key).inserted }
+        guard inserted else { return true }
 
-        // Schedule removal after cooldown period
-        DispatchQueue.global().asyncAfter(deadline: .now() + recordProcessingCooldown) { [weak self] in
-            self?.recentlyProcessedLock.withLock { self?.recentlyProcessedRecords.remove(key) }
+        // Retain just the synchronized set until the cooldown expires.
+        DispatchQueue.global().asyncAfter(deadline: .now() + recordProcessingCooldown) { [recentlyProcessedRecords] in
+            _ = recentlyProcessedRecords.withLock { $0.remove(key) }
         }
 
         return false
