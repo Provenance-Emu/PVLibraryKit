@@ -6,6 +6,7 @@
 //  temporary directory standing in for the App Group container.
 //
 
+import os
 @testable import PVLibrary
 import PVSystems
 import XCTest
@@ -378,11 +379,15 @@ final class EcosystemHandoffSenderTests: XCTestCase {
 /// Lets the first copy through and fails the second, so a stage dies after the
 /// staging directory already holds a file.
 private final class FailingSecondCopyFileManager: FileManager {
-    private(set) var copies = 0
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var copies: Int { count.withLock { $0 } }
 
     override func copyItem(at srcURL: URL, to dstURL: URL) throws {
-        copies += 1
-        if copies == 2 {
+        let attempt = count.withLock { value in
+            value += 1
+            return value
+        }
+        if attempt == 2 {
             throw CocoaError(.fileWriteOutOfSpace)
         }
         try super.copyItem(at: srcURL, to: dstURL)

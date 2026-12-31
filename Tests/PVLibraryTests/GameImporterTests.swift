@@ -5,6 +5,7 @@
 //  Created by David Proskin on 11/4/24.
 //
 
+import os
 @testable import PVLibrary
 import XCTest
 import ZipArchive
@@ -553,14 +554,15 @@ private final class PartialFailMoveFileManager: FileManager {
 /// A `FileManager` subclass that records every URL passed to `removeItem(at:)`.
 /// Uses a move that always fails so any call to `removeItem` for the archive signals a bug.
 private final class RecordingFailMoveFileManager: FileManager {
-    private(set) var removedURLs: [URL] = []
+    private let removed = OSAllocatedUnfairLock(initialState: [URL]())
+    var removedURLs: [URL] { removed.withLock { $0 } }
 
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
         throw CocoaError(.fileWriteNoPermission)
     }
 
     override func removeItem(at URL: URL) throws {
-        removedURLs.append(URL)
+        removed.withLock { $0.append(URL) }
         try super.removeItem(at: URL)
     }
 }

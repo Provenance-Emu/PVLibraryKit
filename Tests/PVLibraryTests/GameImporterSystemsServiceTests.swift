@@ -1,3 +1,4 @@
+import os
 import Testing
 import PVLibrary
 import PVLookup
@@ -6,8 +7,12 @@ import PVHashing
 @testable import PVLibrary
 
 /// Mock MD5Provider for testing
-class MockMD5Provider: MD5Provider {
-    var mockMD5: String?
+final class MockMD5Provider: MD5Provider {
+    private let value = OSAllocatedUnfairLock<String?>(initialState: nil)
+    var mockMD5: String? {
+        get { value.withLock { $0 } }
+        set { value.withLock { $0 = newValue } }
+    }
 
     func md5ForFile(at url: URL, fromOffset offset: UInt = 0) -> String? {
         return mockMD5

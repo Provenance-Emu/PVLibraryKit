@@ -20,10 +20,10 @@ import os
 // MARK: - Helpers
 // ---------------------------------------------------------------------------
 
-/// A minimal reimplementation of the OSAllocatedUnfairLock<Void> pattern used
+/// A minimal reimplementation of the OSAllocatedUnfairLock<Int> pattern used
 /// throughout PVLibrary so that the tests exercise the same idiom without
 /// depending on internal (non-public) types.
-private final class ThreadSafeCounter: @unchecked Sendable {
+private final class ThreadSafeCounter: Sendable {
     private let lock = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     /// Atomically increment by one and return the new value.
@@ -132,17 +132,36 @@ struct OSAllocatedUnfairLockMigrationTests {
     @Test("Void-state lock serializes side effects")
     func voidStateLockSerializesSideEffects() async {
         let lock = OSAllocatedUnfairLock<Void>()
-        var sharedArray: [Int] = []
+        let counter = ThreadSafeCounter()
+        await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<200 {
+                group.addTask {
+                    // Both counter accesses are safe independently. The outer lock
+                    // keeps another worker from incrementing between the two calls.
+                    lock.withLock {
+                        let previous = counter.value
+                        return counter.increment() == previous + 1
+                    }
+                }
+            }
+            for await serialized in group { #expect(serialized) }
+        }
+        #expect(counter.value == 200)
+    }
+
+    @Test("Lock serializes concurrent array appends")
+    func lockSerializesConcurrentAppends() async {
+        let lock = OSAllocatedUnfairLock(initialState: [Int]())
 
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<200 {
                 group.addTask {
-                    lock.withLock { sharedArray.append(i) }
+                    lock.withLock { $0.append(i) }
                 }
             }
         }
 
-        #expect(sharedArray.count == 200)
+        #expect(lock.withLock { $0.sorted() } == Array(0..<200))
     }
 
     // MARK: CloudKitRemoteApplyGuard pattern (nesting depth)
@@ -188,29 +207,28 @@ struct OSAllocatedUnfairLockMigrationTests {
 
     // MARK: Cache-pattern (sizeCache equivalent)
 
-    /// Verify that a dictionary protected by OSAllocatedUnfairLock<Void> is safe
+    /// Verify that a dictionary held in the lock state is safe
     /// under concurrent reads and writes — analogous to PVSaveState.sizeCache.
     @Test("Cache dictionary is safe under concurrent read/write")
     func cacheDictionaryIsSafeUnderConcurrentAccess() async {
-        let lock = OSAllocatedUnfairLock<Void>()
-        var cache: [Int: Int] = [:]
+        let lock = OSAllocatedUnfairLock(initialState: [Int: Int]())
         let count = 300
 
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<count {
                 // Writer
                 group.addTask {
-                    lock.withLock { cache[i] = i * 2 }
+                    lock.withLock { $0[i] = i * 2 }
                 }
                 // Reader — may read a partially populated cache but must not crash
                 group.addTask {
-                    _ = lock.withLock { cache[i] }
+                    _ = lock.withLock { $0[i] }
                 }
             }
         }
 
         // Every key written by a writer should be present
-        lock.withLock {
+        lock.withLock { cache in
             for i in 0..<count {
                 #expect(cache[i] == i * 2)
             }
