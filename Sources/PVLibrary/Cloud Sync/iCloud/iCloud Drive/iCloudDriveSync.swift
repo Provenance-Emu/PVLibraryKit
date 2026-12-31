@@ -1021,7 +1021,8 @@ public enum iCloudDriveSync {
                     var needsSync = 0
                     var processedItems = 0
 
-                    for case let fileURL as URL in enumerator {
+                    while let item = enumerator.nextObject() {
+                        guard let fileURL = item as? URL else { continue }
                         processedItems += 1
 
                         if processedItems % 100 == 0 {
@@ -1822,7 +1823,8 @@ public enum iCloudDriveSync {
                 // Use recursive enumeration to get all files
                 if let enumerator = FileManager.default.enumerator(at: iCloudDirectory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
                     var filesInDir = 0
-                    for case let fileURL as URL in enumerator {
+                    while let item = enumerator.nextObject() {
+                        guard let fileURL = item as? URL else { continue }
                         var isDirectory: ObjCBool = false
                         if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory), !isDirectory.boolValue {
                             // Log the file path for debugging

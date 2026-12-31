@@ -200,7 +200,8 @@ public class CloudKitNonDatabaseSyncer: CloudKitSyncer, NonDatabaseFileSyncing {
                 // Get all files recursively
                 if FileManager.default.fileExists(atPath: directoryURL.path) {
                     if let enumerator = FileManager.default.enumerator(at: directoryURL, includingPropertiesForKeys: [URLResourceKey.isDirectoryKey], options: [.skipsHiddenFiles]) {
-                        for case let fileURL as URL in enumerator {
+                        while let item = enumerator.nextObject() {
+                            guard let fileURL = item as? URL else { continue }
                             var isDirectory: ObjCBool = false
                             if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory), !isDirectory.boolValue {
                                 if directory == DeltaSkinSyncSupport.directoryName {
