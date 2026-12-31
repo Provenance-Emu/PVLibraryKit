@@ -8,7 +8,7 @@
 import Foundation
 import Combine
 
-public actor ConcurrentSet<T: Hashable>: ExpressibleByArrayLiteral,
+public actor ConcurrentSet<T: Hashable & Sendable>: ExpressibleByArrayLiteral,
                                          @preconcurrency
 CustomStringConvertible,
 ObservableObject {
@@ -26,12 +26,12 @@ ObservableObject {
     
     /// Publisher for set changes
     public var publisher: AnyPublisher<Set<T>, Never> {
-        changeSubject.eraseToAnyPublisher()
+        changeSubject.receive(on: DispatchQueue.main).eraseToAnyPublisher()
     }
     
     /// Publisher for count changes
     public var countPublisher: AnyPublisher<Int, Never> {
-        countSubject.eraseToAnyPublisher()
+        countSubject.receive(on: DispatchQueue.main).eraseToAnyPublisher()
     }
     
     // MARK: - Properties
@@ -42,9 +42,9 @@ ObservableObject {
         countSubject.send(set.count)
     }
     
-    public convenience init(fromSet set: Set<T>) async {
+    public init(fromSet set: Set<T>) async {
         self.init()
-        await self.set.formUnion(set)
+        self.set.formUnion(set)
         countSubject.send(set.count)
     }
     
@@ -133,11 +133,7 @@ ObservableObject {
     
     /// Notify subscribers of changes to the set
     private func notifyChanges() {
-        let currentSet = set
-        let currentCount = currentSet.count
-        DispatchQueue.main.async { [weak self] in
-            self?.changeSubject.send(currentSet)
-            self?.countSubject.send(currentCount)
-        }
+        changeSubject.send(set)
+        countSubject.send(set.count)
     }
 }
