@@ -991,7 +991,7 @@ public extension RomDatabase {
 
 public extension Object {
     static func all() -> Results<PersistedType> {
-        try! Realm(configuration: RealmConfiguration.realmConfig).objects(Self.PersistedType)
+        try! Realm(configuration: RealmConfiguration.realmConfig).objects(Self.PersistedType.self)
     }
 
     static func forPrimaryKey(_ primaryKey: String) -> PersistedType? {
