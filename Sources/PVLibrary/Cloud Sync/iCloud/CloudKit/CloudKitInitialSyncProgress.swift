@@ -7,7 +7,7 @@
 
 import Foundation
 
-public struct CloudKitInitialSyncProgress {
+public struct CloudKitInitialSyncProgress: Sendable {
     /// Total number of ROMs to sync
     public var romsTotal: Int = 0
 
@@ -46,6 +46,11 @@ public struct CloudKitInitialSyncProgress {
 
     /// Whether the sync is complete
     public var isComplete: Bool = false
+
+    /// A pending BIOS entry can disappear during verification or have no local file to transfer.
+    mutating func excludePendingBIOS() {
+        biosTotal = max(biosCompleted, biosTotal - 1)
+    }
 
     /// Overall progress (0.0 - 1.0)
     public var overallProgress: Double {
