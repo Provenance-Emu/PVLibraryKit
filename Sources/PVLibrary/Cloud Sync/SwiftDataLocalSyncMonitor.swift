@@ -101,7 +101,8 @@ public final class SwiftDataLocalSyncMonitor: @unchecked Sendable {
         // Use async to avoid a potential deadlock when called from within `queue` itself
         // (e.g. during a notification callback).  The subscription will be active on the
         // next run-loop turn, which is sufficient for the monitoring use case.
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             // NSManagedObjectContextDidSaveObjectIDsNotification carries three keys:
             //   NSInsertedObjectIDsKey, NSUpdatedObjectIDsKey, NSDeletedObjectIDsKey
             // Each value is a Set<NSManagedObjectID>.

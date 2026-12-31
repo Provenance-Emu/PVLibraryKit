@@ -1315,7 +1315,8 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
 
     /// Kick off a fast metadata-only bootstrap for ROMs and save states
     private func startMetadataBootstrap(reason: String) {
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             guard Defaults[.iCloudSync] else { return }
             guard metadataBootstrapTask == nil else {
                 DLOG("Metadata bootstrap already in progress, skipping (\(reason)).")
@@ -1785,6 +1786,14 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
         }
     }
 
+    private func retryAccountStatus(after delay: Duration) {
+        Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled, Defaults[.iCloudSync] else { return }
+            await self?.checkAccountStatusAndSetupIfNeeded()
+        }
+    }
+
     /// Checks CloudKit account status and initiates setup if needed.
     private func checkAccountStatusAndSetupIfNeeded() async {
         DLOG("Checking CloudKit account status...")
@@ -1830,20 +1839,14 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
                 syncLog.event(.check, item: "account/status", status: .pending, detail: "Could not determine iCloud account status")
                 updateSyncStatus(.error(CloudSyncError.accountStatusUnknown))
                 // Retry after a short delay
-                Task {
-                    try await Task.sleep(nanoseconds: 5_000_000_000) // 5 seconds
-                    await checkAccountStatusAndSetupIfNeeded()
-                }
+                retryAccountStatus(after: .seconds(5))
 
             case .temporarilyUnavailable:
                 syncLog.event(.check, item: "account/status", status: .pending, detail: "iCloud account temporarily unavailable, will retry in 30s")
                 updateSyncStatus(.error(CloudSyncError.accountTemporarilyUnavailable))
 
                 // Schedule a retry after a delay
-                Task {
-                    try await Task.sleep(nanoseconds: 30_000_000_000) // 30 seconds
-                    await checkAccountStatusAndSetupIfNeeded()
-                }
+                retryAccountStatus(after: .seconds(30))
 
             @unknown default:
                 syncLog.event(.check, item: "account/status", status: .failed, detail: "Unknown iCloud account status: \(accountStatus.rawValue)")
@@ -1862,10 +1865,7 @@ public class CloudSyncManager { // swiftlint:disable:this type_body_length
                 case .serviceUnavailable:
                     syncLog.event(.check, item: "account/service", status: .failed, detail: "CloudKit service unavailable, will retry later")
                     updateSyncStatus(.error(CloudSyncError.cloudKitError(error)))
-                    Task {
-                        try await Task.sleep(nanoseconds: 30_000_000_000)
-                        await checkAccountStatusAndSetupIfNeeded()
-                    }
+                    retryAccountStatus(after: .seconds(30))
                 default:
                     updateSyncStatus(.error(CloudSyncError.cloudKitError(error)))
                 }
