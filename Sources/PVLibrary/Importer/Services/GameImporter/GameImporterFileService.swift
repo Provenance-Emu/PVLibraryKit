@@ -475,11 +475,11 @@ class GameImporterFileService : GameImporterFileServicing {
         queueItem.destinationUrl = placement.index
 
         let missing = listed.filter { !present.contains($0) }.map { placement.folder.appendingPathComponent($0.lastPathComponent) }
-        queueItem.resolvedAssociatedFileURLs = notListed
+        queueItem.replaceResolvedFiles(listed, with: [])
         if !notListed.isEmpty {
             try await moveAssociatedFiles(forQueueItem: queueItem, to: systemFolder)
         }
-        queueItem.resolvedAssociatedFileURLs = placement.members + missing + queueItem.resolvedAssociatedFileURLs
+        queueItem.replaceResolvedFiles([], with: placement.members + missing)
         try await moveChildImports(forQueueItem: queueItem, to: placement.folder)
         removeEmptyImportSubfolder(indexURL.deletingLastPathComponent())
     }
@@ -521,7 +521,7 @@ class GameImporterFileService : GameImporterFileServicing {
                 throw error
             }
             item.destinationUrl = archive
-            item.resolvedAssociatedFileURLs = relatives.map { systemFolder.appendingPathComponent($0) }
+            item.replaceResolvedFiles(members, with: relatives.map { systemFolder.appendingPathComponent($0) })
         } else {
             guard MultiFileSetFolder.isIndexFile(primary.lastPathComponent) else { throw GameImporterError.unsupportedFile }
             let taken = Set(try manager.contentsOfDirectory(atPath: systemFolder.path))
@@ -530,7 +530,7 @@ class GameImporterFileService : GameImporterFileServicing {
             let folder = systemFolder.appendingPathComponent(folderName, isDirectory: true)
             try manager.moveItem(at: directory, to: folder)
             item.destinationUrl = folder.appendingPathComponent(primary.lastPathComponent)
-            item.resolvedAssociatedFileURLs = relatives.map { folder.appendingPathComponent($0) }
+            item.replaceResolvedFiles(members, with: relatives.map { folder.appendingPathComponent($0) })
         }
     }
 
@@ -581,10 +581,11 @@ class GameImporterFileService : GameImporterFileServicing {
     /// and updates their URLs in the queue item. This ensures disc image files accompany the primary
     /// file (e.g. m3u) in the system ROM directory and can be referenced correctly during playback.
     internal func moveAssociatedFiles(forQueueItem queueItem: ImportQueueItem, to destinationFolder: URL) async throws {
-        guard !queueItem.resolvedAssociatedFileURLs.isEmpty else { return }
+        let associated = queueItem.resolvedAssociatedFileURLs
+        guard !associated.isEmpty else { return }
 
         var updatedURLs: [URL] = []
-        for fileURL in queueItem.resolvedAssociatedFileURLs {
+        for fileURL in associated {
             // If the file no longer exists at the source (already moved), point to destination
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 let expectedDestination = destinationFolder.appendingPathComponent(fileURL.lastPathComponent)
@@ -601,7 +602,7 @@ class GameImporterFileService : GameImporterFileServicing {
                 updatedURLs.append(fileURL) // keep original URL so callers can still reference it
             }
         }
-        queueItem.resolvedAssociatedFileURLs = updatedURLs
+        queueItem.replaceResolvedFiles(associated, with: updatedURLs)
     }
 
 

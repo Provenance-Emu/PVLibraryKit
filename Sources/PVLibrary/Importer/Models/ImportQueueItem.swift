@@ -324,6 +324,36 @@ public final class ImportQueueItem: Identifiable, ObservableObject, Sendable {
         }
     }
 
+    /// Commit only the files processed by a move. Other discoveries may have arrived during I/O.
+    func replaceResolvedFiles(_ processed: [URL], with destinations: [URL]) {
+        let replaced = Set(processed)
+        state.withLock { state in
+            var seen = Set<URL>()
+            let remaining = state.resolvedAssociatedFileURLs.filter { !replaced.contains($0) }
+            state.resolvedAssociatedFileURLs = (destinations + remaining).filter { seen.insert($0).inserted }
+        }
+    }
+
+    /// Only clear the names checked by this import pass.
+    func removeExpectedFiles(_ names: [String]) {
+        let checked = Set(names.map { $0.lowercased() })
+        state.withLock { state in
+            state.expectedAssociatedFileNames?.removeAll { checked.contains($0.lowercased()) }
+            if state.expectedAssociatedFileNames?.isEmpty == true { state.expectedAssociatedFileNames = nil }
+        }
+    }
+
+    /// Normalize the current manifest without replacing tracks discovered by other workers.
+    func normalizeAssociatedFiles(adding names: [String] = []) {
+        state.withLock { state in
+            var seen = Set<URL>()
+            state.resolvedAssociatedFileURLs.removeAll { !seen.insert($0).inserted }
+            let resolved = Set(state.resolvedAssociatedFileURLs.map { $0.lastPathComponent.lowercased() })
+            let expected = Set(((state.expectedAssociatedFileNames ?? []) + names).map { $0.lowercased() }).subtracting(resolved)
+            state.expectedAssociatedFileNames = expected.isEmpty ? nil : expected.sorted()
+        }
+    }
+
     /// Append a filename to `expectedAssociatedFileNames`, initialising the array on first use,
     /// and only adding the name when it isn't already present (case-sensitive).
     public func addExpectedAssociatedFileName(_ fileName: String) {

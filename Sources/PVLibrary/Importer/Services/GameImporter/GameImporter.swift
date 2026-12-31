@@ -1633,11 +1633,6 @@ public final class GameImporter: GameImporting, ObservableObject {
         primaryGameItem.fileType = .cdRom
         ILOG("Using M3U as primary game item: \(primaryGameItem.url.lastPathComponent)")
 
-        // Initialize expected associated files list if needed
-        if primaryGameItem.expectedAssociatedFileNames == nil {
-            primaryGameItem.expectedAssociatedFileNames = []
-        }
-
         return primaryGameItem
     }
 
@@ -2001,16 +1996,8 @@ public final class GameImporter: GameImporting, ObservableObject {
 
     /// Finalize the primary game item by deduplicating lists
     internal func finalizePrimaryGameItem(_ primaryGameItem: ImportQueueItem, m3uURL: URL) {
-        // Deduplicate resolvedAssociatedFileURLs (preserve order)
-        var seen = Set<URL>()
-        primaryGameItem.resolvedAssociatedFileURLs = primaryGameItem.resolvedAssociatedFileURLs.filter {
-            seen.insert($0).inserted
-        }
-
-        // Deduplicate and sort expectedAssociatedFileNames
-        if var currentExpected = primaryGameItem.expectedAssociatedFileNames, !currentExpected.isEmpty {
-            currentExpected = Array(Set(currentExpected.map { $0.lowercased() })).sorted()
-            primaryGameItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : currentExpected
+        primaryGameItem.normalizeAssociatedFiles()
+        if let currentExpected = primaryGameItem.expectedAssociatedFileNames {
             ILOG("M3U \(m3uURL.lastPathComponent) expects associated files: \(currentExpected)")
         }
 
@@ -2043,7 +2030,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                 cueItem.fileType = .cdRom // Still mark as CD-ROM
                 // Add all .bin, .img, etc. files in the same directory as expected if CUE parsing fails but they exist
                 // This is a basic fallback, could be more sophisticated
-                var expected: [String] = cueItem.expectedAssociatedFileNames ?? []
+                var expected: [String] = []
                 let cueDir = cueURL.deletingLastPathComponent()
                 if let dirContents = try? fileManager.contentsOfDirectory(at: cueDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
                     for fileInDir in dirContents {
@@ -2053,7 +2040,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                         }
                     }
                 }
-                cueItem.expectedAssociatedFileNames = expected.isEmpty ? nil : Array(Set(expected.map { $0.lowercased() })).sorted()
+                cueItem.normalizeAssociatedFiles(adding: expected)
                 i -= 1
                 continue
             }
@@ -2098,10 +2085,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                             indicesToRemove.append(associatedItemIndex)
                         }
                         // If this file was expected, remove it from expectations
-                        if var cueExpected = cueItem.expectedAssociatedFileNames {
-                            cueExpected.removeAll { $0.lowercased() == referencedFileName.lowercased() }
-                            cueItem.expectedAssociatedFileNames = cueExpected.isEmpty ? nil : cueExpected
-                        }
+                        cueItem.removeExpectedFiles([referencedFileName])
                         continue // Found in queue, move to next file
                     }
                 }
@@ -2112,29 +2096,18 @@ public final class GameImporter: GameImporting, ObservableObject {
                         cueItem.appendResolvedFile(potentialPathNearCue)
                         ILOG("Resolved \(referencedFileName) near CUE for \(cueURL.lastPathComponent)")
                     }
-                    if var cueExpected = cueItem.expectedAssociatedFileNames {
-                        cueExpected.removeAll { $0.lowercased() == referencedFileName.lowercased() }
-                        cueItem.expectedAssociatedFileNames = cueExpected.isEmpty ? nil : cueExpected
-                    }
+                    cueItem.removeExpectedFiles([referencedFileName])
                 } else {
                     allFilesFound = false
                     // File not in queue and not on disk: add to expected if not already resolved or expected
                     if !cueItem.resolvedAssociatedFileURLs.contains(where: { $0.lastPathComponent.lowercased() == referencedFileName.lowercased()}) {
-                        var currentExpected = cueItem.expectedAssociatedFileNames ?? []
-                        if !currentExpected.contains(where: {$0.lowercased() == referencedFileName.lowercased()}) {
-                            currentExpected.append(referencedFileName)
-                        }
-                        cueItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : Array(Set(currentExpected.map { $0.lowercased() })).sorted()
+                        cueItem.addExpectedAssociatedFileName(referencedFileName)
                         ILOG("Expecting \(referencedFileName) for \(cueURL.lastPathComponent)")
                     }
                 }
             }
 
-            cueItem.resolvedAssociatedFileURLs = Array(Set(cueItem.resolvedAssociatedFileURLs))
-            if var currentExpected = cueItem.expectedAssociatedFileNames, !currentExpected.isEmpty {
-                currentExpected = Array(Set(currentExpected.map { $0.lowercased() })).sorted()
-                cueItem.expectedAssociatedFileNames = currentExpected.isEmpty ? nil : currentExpected
-            }
+            cueItem.normalizeAssociatedFiles()
             cueItem.fileType = .cdRom // CUE always implies CD-ROM
 
             // Detect adjacent .sbi file (LibCrypt subchannel data for PSX region protection)
@@ -2533,10 +2506,7 @@ public final class GameImporter: GameImporting, ObservableObject {
             }
 
             // Remove the file from expectedAssociatedFileNames if it's there
-            if var expectedFiles = item.expectedAssociatedFileNames {
-                expectedFiles.removeAll { $0.lowercased() == fileURL.lastPathComponent.lowercased() }
-                item.expectedAssociatedFileNames = expectedFiles.isEmpty ? nil : expectedFiles
-            }
+            item.removeExpectedFiles([fileURL.lastPathComponent])
 
             // If this is a CUE file, add its BIN files to expected files if not already there
             if isCueFile && !binFilesToCheck.isEmpty {
@@ -2619,10 +2589,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                     item.appendResolvedFile(result.destinationURL)
                 }
 
-                if var expectedFiles = item.expectedAssociatedFileNames {
-                    expectedFiles.removeAll { $0.lowercased() == fileURL.lastPathComponent.lowercased() }
-                    item.expectedAssociatedFileNames = expectedFiles.isEmpty ? nil : expectedFiles
-                }
+                item.removeExpectedFiles([fileURL.lastPathComponent])
 
                 // Collect bin files to process
                 if isCueFile && !binFilesToCheck.isEmpty {
@@ -3485,7 +3452,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                     } else {
                         ILOG("Item \(item.url.lastPathComponent) has all expected files resolved. Proceeding with database import.")
                         // Clear expected files since they're all resolved
-                        item.expectedAssociatedFileNames = nil
+                        item.removeExpectedFiles(expectedFiles)
                     }
                 } else {
                     ILOG("Item \(item.url.lastPathComponent) has no pending expected files. Proceeding with database import.")
@@ -3505,7 +3472,7 @@ public final class GameImporter: GameImporting, ObservableObject {
                         }
                     }
                     // Clear expected files list - we've checked on disk
-                    item.expectedAssociatedFileNames = nil
+                    item.removeExpectedFiles(expectedFiles)
                 }
                 if let chosen = item.userChosenSystem {
                     ILOG("Item \(item.url.lastPathComponent) has user-selected system \(chosen.rawValue), proceeding with import")
