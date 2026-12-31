@@ -35,6 +35,8 @@ public final class BackupCoordinator: ObservableObject {
     // MARK: - Private
 
     private var currentBackupTask: Task<Void, Never>?
+    private var backupID: UUID?
+    private var restoreID: UUID?
 
     // MARK: - Backup
 
@@ -42,6 +44,8 @@ public final class BackupCoordinator: ObservableObject {
     /// is owned by the coordinator, so it survives view dismissal.
     public func startBackup(contents: BackupContents) {
         currentBackupTask?.cancel()
+        let id = UUID()
+        backupID = id
         backupState = .inProgress(.preparing)
 
         // Task.detached so file-I/O (especially SSZipArchive) runs off main actor
@@ -49,19 +53,27 @@ public final class BackupCoordinator: ObservableObject {
             do {
                 let url = try await BackupManager.shared.createBackup(
                     contents: contents,
-                    progressHandler: { phase in
+                    progressHandler: { [weak self] phase in
                         Task { @MainActor [weak self] in
-                            self?.backupState = .inProgress(phase)
+                            guard let self, self.backupID == id else { return }
+                            self.backupState = .inProgress(phase)
                         }
                     }
                 )
                 await MainActor.run { [weak self] in
-                    self?.backupURL = url
-                    self?.backupState = .done
+                    guard let self, self.backupID == id else {
+                        BackupManager.shared.cleanupBackup(at: url)
+                        return
+                    }
+                    self.backupID = nil
+                    self.backupURL = url
+                    self.backupState = .done
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.backupState = .error(error.localizedDescription)
+                    guard let self, self.backupID == id else { return }
+                    self.backupID = nil
+                    self.backupState = .error(error.localizedDescription)
                 }
             }
         }
@@ -74,6 +86,7 @@ public final class BackupCoordinator: ObservableObject {
             BackupManager.shared.cleanupBackup(at: url)
             backupURL = nil
         }
+        backupID = nil
         backupState = .idle
     }
 
@@ -85,6 +98,7 @@ public final class BackupCoordinator: ObservableObject {
             BackupManager.shared.cleanupBackup(at: url)
             backupURL = nil
         }
+        backupID = nil
         backupState = .idle
     }
 
@@ -92,6 +106,8 @@ public final class BackupCoordinator: ObservableObject {
 
     /// Starts a restore. Runs on a background task owned by the coordinator.
     public func startRestore(from url: URL, contents: BackupContents) {
+        let id = UUID()
+        restoreID = id
         restoreState = .inProgress(.restoring)
 
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -99,24 +115,30 @@ public final class BackupCoordinator: ObservableObject {
                 let restored = try await BackupManager.shared.restoreBackup(
                     from: url,
                     contents: contents,
-                    progressHandler: { phase in
+                    progressHandler: { [weak self] phase in
                         Task { @MainActor [weak self] in
-                            self?.restoreState = .inProgress(phase)
+                            guard let self, self.restoreID == id else { return }
+                            self.restoreState = .inProgress(phase)
                         }
                     }
                 )
                 await MainActor.run { [weak self] in
-                    self?.restoreState = .done(restored)
+                    guard let self, self.restoreID == id else { return }
+                    self.restoreID = nil
+                    self.restoreState = .done(restored)
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.restoreState = .error(error.localizedDescription)
+                    guard let self, self.restoreID == id else { return }
+                    self.restoreID = nil
+                    self.restoreState = .error(error.localizedDescription)
                 }
             }
         }
     }
 
     public func resetRestoreState() {
+        restoreID = nil
         restoreState = .idle
     }
 }
