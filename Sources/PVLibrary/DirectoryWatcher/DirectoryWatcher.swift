@@ -677,9 +677,15 @@ public final class DirectoryWatcher: ObservableObject {
     /// Schedule a delayed start of monitoring
     public func delayedStartMonitoring() {
         ILOG("Scheduling delayed start of monitoring")
-        Task {
-            try await delay(2) {
-                try self.startMonitoring()
+        Task { [weak self] in
+            do {
+                try await delay(2) {
+                    try self?.startMonitoring()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                ELOG("Failed to start delayed directory monitoring: \(error.localizedDescription)")
             }
         }
     }
@@ -1132,7 +1138,8 @@ fileprivate extension DirectoryWatcher {
 
     /// Watch a file
     private func watchFile(at path: URL) {
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             // Cheap early-out before opening any descriptor. This is best-effort —
             // concurrent watchFile calls can still both pass it, which is why
             // addWatcher below is the authoritative, atomic gate.
@@ -1342,7 +1349,7 @@ extension DirectoryWatcher {
                 Task {
                     /// Minimal delay to allow file system to settle (reduced from 1.5s to 0.5s)
                     ILOG("Scheduling import for file: \(destinationURL.lastPathComponent)")
-                    try await Task.sleep(nanoseconds: 500_000_000) // 0.5 second delay
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                     // Pass to GameImporter instead of extracting directly
                     // GameImporter will handle BIOS detection and archive extraction
                     await GameImporter.shared.addImports(forPaths: [destinationURL])
@@ -1426,9 +1433,10 @@ public extension DirectoryWatcher {
 // MARK: - Delay Function
 
 /// Delay an operation
-func delay(_ duration: TimeInterval, operation: @escaping () async throws -> Void) async rethrows {
+func delay(_ duration: TimeInterval, operation: () async throws -> Void) async throws {
     ILOG("Delaying operation for \(duration) seconds")
-    try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+    try await Task.sleep(for: .seconds(duration))
+    try Task.checkCancellation()
     try await operation()
     ILOG("Delayed operation completed")
 }
