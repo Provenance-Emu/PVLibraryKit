@@ -58,7 +58,6 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
     private let fileManager = FileManager.default
     public var workQueue: OperationQueue? = OperationQueue()
     private var cancellables = Set<AnyCancellable>()
-    private let progressTracker = SyncProgressTracker.shared // Added Progress Tracker
     private let uploadQueue = CloudKitUploadQueueActor.shared
     private let isLoadAllInFlight = OSAllocatedUnfairLock<Bool>(initialState: false)
     private let metadataOnlyGate = MetadataOnlyGate()
@@ -1218,7 +1217,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
 
         CloudSyncManager.syncLog.event(.download, item: "downloadQueue", status: .inProgress, detail: "\(gameInfos.count) games with space management")
 
-        let downloadQueue = CloudKitDownloadQueue.shared
+        let downloadQueue = await CloudKitDownloadQueue.shared
         var queuedCount = 0
         var skippedCount = 0
         var totalSpaceNeeded: Int64 = 0
@@ -1230,6 +1229,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
         totalSpaceNeeded = sortedGameInfos.reduce(0) { $0 + $1.fileSize }
 
         // Update progress tracker with space requirements
+        let progressTracker = await SyncProgressTracker.shared
         await progressTracker.updateDiskSpace()
         let availableSpace = await progressTracker.availableDiskSpace
 
@@ -1313,7 +1313,7 @@ public class CloudKitRomsSyncer: NSObject, RomsSyncing { // swiftlint:disable:th
 
         CloudSyncManager.syncLog.event(.download, item: "downloadQueue/legacy", status: .inProgress, detail: "\(md5List.count) games")
 
-        let downloadQueue = CloudKitDownloadQueue.shared
+        let downloadQueue = await CloudKitDownloadQueue.shared
         var queuedCount = 0
         var skippedCount = 0
 
