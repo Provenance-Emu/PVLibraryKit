@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import PVLogging
 import RxSwift
 
@@ -20,22 +21,34 @@ enum SaveStateUpload {
     /// A writer can then replace the slot without its new file being deleted.
     static func removeUnchangedFile(_ localFile: URL, matching original: FileVersion) {
         guard !Task.isCancelled else { return }
-        let staged = pendingFile(for: localFile)
-        guard moveExclusively(localFile, to: staged) else { return }
-        if !Task.isCancelled, FileVersion(staged) == original {
-            do {
-                try FileManager.default.removeItem(at: staged)
-                DLOG("Deleted local save state file: \(localFile.lastPathComponent)")
-                return
-            } catch {
-                CloudSyncManager.syncLog.event(.delete, item: "save-state/local-file", status: .failed, detail: error.localizedDescription)
+        withStagedFile(for: localFile) { staged in
+            if !Task.isCancelled, FileVersion(staged) == original {
+                do {
+                    try FileManager.default.removeItem(at: staged)
+                    DLOG("Deleted local save state file: \(localFile.lastPathComponent)")
+                    return
+                } catch {
+                    CloudSyncManager.syncLog.event(.delete, item: "save-state/local-file", status: .failed, detail: error.localizedDescription)
+                }
+            }
+
+            // Never overwrite a third save written while the candidate was being inspected.
+            if !moveExclusively(staged, to: localFile) {
+                ELOG("Save slot already occupied or unavailable. Retained local save at \(staged.path)")
             }
         }
+    }
 
-        // Never overwrite a third save written while the candidate was being inspected.
-        if !moveExclusively(staged, to: localFile) {
-            ELOG("Save slot already occupied or unavailable. Retained local save at \(staged.path)")
-        }
+    private static let activeStages = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    /// Publish ownership before the rename. No lock is held across filesystem operations.
+    static func withStagedFile(for file: URL, _ inspect: (URL) throws -> Void) rethrows {
+        let staged = pendingFile(for: file)
+        let token = staged.deletingPathExtension().pathExtension
+        activeStages.withLock { _ = $0.insert(token) }
+        defer { activeStages.withLock { _ = $0.remove(token) } }
+        guard moveExclusively(file, to: staged) else { return }
+        try inspect(staged)
     }
 
     private static let cleanupExtension = "pv-upload-pending"
@@ -48,18 +61,22 @@ enum SaveStateUpload {
     /// The exclusive rename also protects a newer save already occupying the slot.
     static func recoverInterruptedCleanup(in directory: URL) {
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        for pending in files where pending.pathExtension == cleanupExtension {
+        for pending in files {
+            let isPending = pending.pathExtension == cleanupExtension
+            guard isPending || pending.pathExtension == "pv-upload-retained" else { continue }
             let candidate = pending.deletingPathExtension()
-            guard UUID(uuidString: candidate.pathExtension) != nil, FileVersion(pending) != nil else { continue }
+            let token = candidate.pathExtension
             let original = candidate.deletingPathExtension()
-            if moveExclusively(pending, to: original) {
+            guard UUID(uuidString: token) != nil,
+                  !activeStages.withLock({ $0.contains(token) }), FileVersion(pending) != nil else { continue }
+            if isPending, moveExclusively(pending, to: original) {
                 ILOG("Recovered interrupted save cleanup for \(original.lastPathComponent)")
-            } else if FileVersion(original) != nil {
-                // Keep the interrupted copy separately. It must not take over the
-                // slot after a newer save has been successfully offloaded.
-                let retained = candidate.appendingPathExtension("pv-upload-retained")
-                if moveExclusively(pending, to: retained) {
-                    ILOG("Kept the earlier save at \(retained.path)")
+            } else if !isPending || FileVersion(original) != nil {
+                // Keep the original filename and token for database recovery, even
+                // if the process quits between this move and the next Realm write.
+                let recovered = candidate.appendingPathExtension("recovered.svs")
+                if moveExclusively(pending, to: recovered) {
+                    ILOG("Recovered the earlier save at \(recovered.path)")
                 }
             }
         }
