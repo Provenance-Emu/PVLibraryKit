@@ -27,7 +27,7 @@ public var sevenZipExtractionBackend: SevenZipEngine = .plzmaSDK
 // MARK: - Extractor Protocol (internal, backward compat)
 
 protocol ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error>
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error>
 }
 
 // MARK: - PVArchiving-backed Extractors
@@ -36,57 +36,57 @@ protocol ArchiveExtractor {
 private struct BackendExtractor: ArchiveExtractor {
     let backend: any ArchiveExtractorBackend
 
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         backend.extract(at: path, to: destination, progress: progress)
     }
 }
 
 /// ZIP extractor using PVArchiving's ZipBackend.
 class ZipExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         ZipBackend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 /// 7z extractor using PVArchiving's SevenZipBackend, respecting the global backend preference.
 class SevenZipExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         PVArchiving.SevenZipBackend(engine: sevenZipExtractionBackend).extract(at: path, to: destination, progress: progress)
     }
 }
 
 class BZip2Extractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         BZip2Backend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 class GZipExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         GZipBackend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 class TarExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         TarBackend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 class XZExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         XZBackend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 class LzhExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         LzhBackend().extract(at: path, to: destination, progress: progress)
     }
 }
 
 class RarExtractor: ArchiveExtractor {
-    func extract(at path: URL, to destination: URL, progress: @escaping (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
+    func extract(at path: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) -> AsyncThrowingStream<URL, Error> {
         RarBackend().extract(at: path, to: destination, progress: progress)
     }
 }
