@@ -35,17 +35,22 @@ import AppKit
 
 public class SkinImporterInjector: SkinImporterServicing {
     public static let shared = SkinImporterInjector()
-    private init() {}
+    init(service: (any SkinImporterServicing)? = nil) {
+        self.service = service
+    }
 
     public var service: (any SkinImporterServicing)?
 
     public func importSkin(from url: URL) async throws {
-        //        if url.startAccessingSecurityScopedResource() {
-        try await service?.importSkin(from: url)
-        if url.path(percentEncoded: false).contains("Imports") {
-            Task {
-                try await FileManager.default.removeItem(at: url)
-            }
+        guard let service else { throw GameImporterError.missingRequiredProperty("Skin importer") }
+        try await service.importSkin(from: url)
+        guard url.isFileURL, url.deletingLastPathComponent().pathComponents.contains("Imports") else { return }
+        do {
+            try await FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            // The importer already moved the source.
+        } catch {
+            WLOG("Imported skin but failed to clean up \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 }
@@ -576,7 +581,7 @@ public final class GameImporter: GameImporting, ObservableObject {
         gameImporterArtworkImporter.setSystemsService(gameImporterSystemsService)
 
         // Now set up the actual auto-start callback implementation
-        Task {
+        Task { [weak self, importQueueActor] in
             await importQueueActor.setAutoStartCallback { [weak self] in
                 guard let self = self else { return }
 
