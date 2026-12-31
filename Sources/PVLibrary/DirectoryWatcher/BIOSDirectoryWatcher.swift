@@ -90,6 +90,9 @@ public final class BIOSWatcher: ObservableObject {
         directoryWatchingTask?.cancel()
         directoryWatchingTask = Task {
             ILOG("Starting BIOS file watching task")
+            // Startup may replace the database with a staged backup. The initial
+            // scan covers files added while that restore was in progress.
+            guard await Self.waitForDatabase() else { return }
             // Perform initial scan
             await scanForBIOSFiles()
             // Then start watching for changes
@@ -118,6 +121,26 @@ public final class BIOSWatcher: ObservableObject {
                 ELOG("Failed to create BIOS directory for system \(system.rawValue): \(error)")
             }
         }
+    }
+
+    /// Observe before checking readiness so initialization cannot race registration.
+    static func waitForDatabase(
+        center: NotificationCenter = .default,
+        isReady: @Sendable () -> Bool = { RomDatabase.databaseInitialized }
+    ) async -> Bool {
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = center.addObserver(forName: .RomDatabaseInitialized, object: nil, queue: nil) { _ in
+            continuation.yield()
+        }
+        defer {
+            center.removeObserver(observer)
+            continuation.finish()
+        }
+        if isReady() { return !Task.isCancelled }
+        for await _ in events {
+            if isReady() { return !Task.isCancelled }
+        }
+        return false
     }
 
     /// Scans for BIOS files and updates database entries
@@ -194,7 +217,7 @@ public final class BIOSWatcher: ObservableObject {
     /// Updates a PVBIOS entry with a new file
     @MainActor
     public func updateBIOSEntry(_ bios: PVBIOS, withFileAt fileURL: URL) throws {
-        let realm = try Realm()
+        let realm = try Realm(configuration: bios.realm?.configuration ?? RealmConfiguration.realmConfig)
         try realm.write {
             if let thawedBios = bios.thaw() {
                 let biosFile = PVFile(withURL: fileURL)
@@ -207,12 +230,14 @@ public final class BIOSWatcher: ObservableObject {
 
     /// Process a collection of potential BIOS files
     public func processBIOSFiles(_ files: [URL]) async {
+        // Early manual scans are covered by the watcher after startup.
+        guard RomDatabase.databaseInitialized else { return }
         let names = await Self.missingNames()
         let matches = Self.matches(files, missing: names)
         guard !matches.isEmpty, !Task.isCancelled else { return }
         await MainActor.run {
             ILOG("Processing \(matches.count) BIOS file matches")
-            guard let realm = try? Realm() else {
+            guard let realm = try? Realm(configuration: RealmConfiguration.realmConfig) else {
                 ELOG("Could not open Realm to attach BIOS files")
                 return
             }
@@ -228,7 +253,7 @@ public final class BIOSWatcher: ObservableObject {
     }
 
     @MainActor
-    static func missingNames(configuration: Realm.Configuration = .defaultConfiguration) -> [String] {
+    static func missingNames(configuration: Realm.Configuration = RealmConfiguration.realmConfig) -> [String] {
         do {
             let realm = try Realm(configuration: configuration)
             return Array(realm.objects(PVBIOS.self).filter("file == nil").map(\.expectedFilename))
@@ -326,13 +351,20 @@ public final class BIOSWatcher: ObservableObject {
 
     /// Filters files to find ones not already attached to BIOS entries
     private func filterNewFiles(_ files: [URL]) async -> [URL] {
-        // Get realm and BIOS entries on the main thread
-        let attached = await MainActor.run { () -> Set<String>? in
-            guard let realm = try? Realm() else { return nil }
-            return Set(realm.objects(PVBIOS.self).compactMap { $0.file?.fileName })
-        }
-        guard let attached else { return [] }
+        guard let attached = await Self.attachedNames() else { return [] }
         return files.filter { !attached.contains($0.lastPathComponent) }
+    }
+
+    /// A directory event can arrive before the app installs its default Realm.
+    @MainActor
+    static func attachedNames(configuration: Realm.Configuration = RealmConfiguration.realmConfig) -> Set<String>? {
+        do {
+            let realm = try Realm(configuration: configuration)
+            return Set(realm.objects(PVBIOS.self).compactMap { $0.file?.fileName })
+        } catch {
+            ELOG("Could not open Realm to filter BIOS files: \(error)")
+            return nil
+        }
     }
 
     public func restartWatcher() {
@@ -364,6 +396,7 @@ public final class BIOSWatcher: ObservableObject {
     }
 
     public func checkBIOSFile(at path: URL) async -> Bool {
+        guard await Self.waitForDatabase() else { return false }
         ILOG("Checking BIOS file: \(path.path(percentEncoded: false))")
 
         let isPathInImportsFolder = path.path.starts(with: Paths.romsImportPath.path)
@@ -372,7 +405,7 @@ public final class BIOSWatcher: ObservableObject {
         // Detached task to find PVBIOS entry and check current linked status
         let (matchingBiosRefOpt, isAlreadyCorrectlyAttached): (ThreadSafeReference<PVBIOS>?, Bool) = await Task.detached(priority: .utility) {
             let fileName = path.lastPathComponent.lowercased()
-            guard let realm = try? Realm() else {
+            guard let realm = try? Realm(configuration: RealmConfiguration.realmConfig) else {
                 ELOG("checkBIOSFile: Failed to open Realm in detached task for \(fileName)")
                 return (nil, false)
             }
@@ -426,7 +459,7 @@ public final class BIOSWatcher: ObservableObject {
             // We should update the PVBIOS entry to point to this `path`.
             ILOG("checkBIOSFile: BIOS for \(path.lastPathComponent) found at \(path.path) (in BIOS folder). Attempting to link it now.")
             return await MainActor.run {
-                guard let realm = try? Realm() else {
+                guard let realm = try? Realm(configuration: RealmConfiguration.realmConfig) else {
                      ELOG("checkBIOSFile: Failed to get realm on main actor for \(path.lastPathComponent).")
                      return false
                 }
