@@ -25,6 +25,8 @@ final class PickedLibraryFolderTests: XCTestCase {
         let picked = Date(timeIntervalSinceReferenceDate: 1234.5678)
         let folder = PickedLibraryFolder(bookmark: Data([1, 2, 3]), displayName: "Retro", includesSaves: true, pickedAt: picked)
         try store.save(folder)
+        let data = try XCTUnwrap(defaults.data(forKey: key))
+        XCTAssertEqual(try JSONDecoder().decode(PickedLibraryFolder.self, from: data), folder)
         XCTAssertEqual(store.load(), folder)
         XCTAssertEqual(store.load()?.version, PickedLibraryFolder.currentVersion)
     }

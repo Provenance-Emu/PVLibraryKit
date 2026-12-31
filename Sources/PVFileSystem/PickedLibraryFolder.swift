@@ -49,7 +49,8 @@ public struct PickedLibraryFolderStore: Sendable {
 
     /// A suite of its own, for tests.
     public init(defaults: UserDefaults, key: String) {
-        self.init(read: { defaults.data(forKey: key) }, write: { defaults.set($0, forKey: key) })
+        let folderKey = Defaults.Key<Data?>(key, default: nil, suite: defaults)
+        self.init(read: { Defaults[folderKey] }, write: { Defaults[folderKey] = $0 })
     }
 
     public func load() -> PickedLibraryFolder? {
