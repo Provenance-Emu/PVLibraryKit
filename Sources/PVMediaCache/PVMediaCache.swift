@@ -140,7 +140,7 @@ public final class PVMediaCache: NSObject, Sendable {
     }()
 
     /// Track recently accessed keys for LRU-like behavior
-    private var recentlyAccessedKeys = LRUTracker(capacity: 50)
+    @MainActor private var recentlyAccessedKeys = LRUTracker(capacity: 50)
 
     /// Simple LRU tracker to help with cache management
     private class LRUTracker {
@@ -601,7 +601,7 @@ public final class PVMediaCache: NSObject, Sendable {
         /// First check which images are already in memory cache
         for key in uniqueKeys {
             let cacheKey = Self.memCacheKey(keyHash: key.md5Hash, target: target)
-            if Thread.isMainThread, PVMediaCache.memCache.object(forKey: cacheKey as NSString) != nil {
+            if PVMediaCache.memCache.object(forKey: cacheKey as NSString) != nil {
                 loadedKeys.insert(key)
             }
         }
