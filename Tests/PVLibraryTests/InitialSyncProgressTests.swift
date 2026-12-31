@@ -1,5 +1,7 @@
 import Combine
 import Foundation
+import PVRealm
+import RealmSwift
 import XCTest
 @testable import PVLibrary
 
@@ -47,5 +49,32 @@ final class InitialSyncProgressTests: XCTestCase {
         XCTAssertEqual(progress.overallProgress, 1)
         progress.excludePendingBIOS()
         XCTAssertEqual(progress.biosTotal, progress.biosCompleted)
+    }
+
+    @MainActor
+    func testNextSaveUsesCurrentCloudRecordAndSkipsDeletedRows() throws {
+        let realm = try Realm(configuration: Realm.Configuration(inMemoryIdentifier: UUID().uuidString))
+        let save = PVSaveState()
+        let id = save.id
+        try realm.write { realm.add(save) }
+        let first = try XCTUnwrap(CloudKitInitialSyncer.currentSave(id: id, in: realm))
+        XCTAssertTrue(first.isFrozen)
+        try realm.write { save.cloudRecordID = "uploaded" }
+        XCTAssertNil(first.cloudRecordID)
+        XCTAssertEqual(CloudKitInitialSyncer.currentSave(id: id, in: realm)?.cloudRecordID, "uploaded")
+        try realm.write { realm.delete(save) }
+        XCTAssertNil(CloudKitInitialSyncer.currentSave(id: id, in: realm))
+    }
+
+    func testVanishedAndYieldedSavesDoNotLeaveProgressIncomplete() {
+        var progress = CloudKitInitialSyncProgress()
+        progress.saveStatesTotal = 5
+        progress.saveStatesCompleted = 2
+        progress.excludePendingSaves()
+        XCTAssertEqual(progress.saveStatesTotal, 4)
+        progress.excludePendingSaves(2)
+        XCTAssertEqual(progress.overallProgress, 1)
+        progress.excludePendingSaves()
+        XCTAssertEqual(progress.saveStatesTotal, progress.saveStatesCompleted)
     }
 }

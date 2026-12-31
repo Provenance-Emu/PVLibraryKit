@@ -645,6 +645,13 @@ public actor CloudKitInitialSyncer {
         }
     }
 
+    /// Earlier uploads can suspend while a different sync links or deletes the next row.
+    @MainActor
+    static func currentSave(id: String, in realm: Realm) -> PVSaveState? {
+        realm.refresh()
+        return realm.object(ofType: PVSaveState.self, forPrimaryKey: id)?.freeze()
+    }
+
     /// Sync all save states to CloudKit
     /// - Parameter forceSync: If true, upload all save states regardless of existing cloudRecordID
     /// - Returns: Number of save states synced
@@ -654,34 +661,36 @@ public actor CloudKitInitialSyncer {
         ILOG("[SYNC] Starting save state sync to CloudKit (forceSync: \(forceSync))...")
 
         do {
-            let realm = RomDatabase.sharedInstance.realm
-            let saveStates = Array(realm.objects(PVSaveState.self).freeze())
+            let realm = try await Realm(configuration: RealmConfiguration.realmConfig)
+            let saveIDs = Array(realm.objects(PVSaveState.self).map(\.id))
 
-            ILOG("[SYNC] Found \(saveStates.count) save states in Realm")
+            ILOG("[SYNC] Found \(saveIDs.count) save states in Realm")
 
             // Update progress
             var progress = await syncProgress
-            progress.saveStatesTotal = saveStates.count
+            progress.saveStatesCompleted = 0
+            progress.saveStatesTotal = saveIDs.count
             await publish(progress)
 
-            // Use the injected save states syncer
-
-                        // Sync each save state
             let syncLog = CloudSyncManager.syncLog
             syncLog.event(.start, item: "syncAllSaveStates", status: .inProgress, detail: "forceSync=\(forceSync)")
 
             var syncedCount = 0
             let progressBatchSize = 50
-            for saveState in saveStates {
+            for (index, id) in saveIDs.enumerated() {
                 // Bail early if a higher-priority reason (game launch, active
                 // emulation) wants the sync layer to yield. This prevents us
                 // from spending minutes uploading save states while the user
                 // is waiting on a ROM download.
-                if CloudSyncManager.shared.shouldYieldSync {
+                if Task.isCancelled || CloudSyncManager.shared.shouldYieldSync {
+                    progress.excludePendingSaves(saveIDs.count - index)
                     syncLog.event(.skip, item: "syncAllSaveStates", status: .skipped, detail: "yielding mid-loop")
                     break
                 }
-                if Task.isCancelled { break }
+                guard let saveState = Self.currentSave(id: id, in: realm) else {
+                    progress.excludePendingSaves()
+                    continue
+                }
 
                 // Skip logic: only skip if not forcing sync AND record has cloudRecordID
                 if !forceSync && saveState.cloudRecordID?.isEmpty == false {
@@ -717,17 +726,20 @@ public actor CloudKitInitialSyncer {
                     let isMissingFile = nsError.domain == "com.provenance-emu.provenance" && nsError.code == 404
                     if isMissingFile {
                         syncLog.event(.skip, item: "save/\(saveState.id)", status: .skipped, detail: "file missing; no retry")
+                        progress.excludePendingSaves()
                         continue
                     }
 
                     // Add to retry queue for later processing
                     let retryUpload = RetryableUpload(type: .saveState(id: saveState.id), error: error)
                     await addToRetryQueue(retryUpload)
+                    progress.saveStatesCompleted += 1
+                    await publish(progress)
                 }
             }
 
             await publish(progress)
-            syncLog.event(.complete, item: "syncAllSaveStates", status: .ok, detail: "\(syncedCount)/\(saveStates.count) synced")
+            syncLog.event(.complete, item: "syncAllSaveStates", status: .ok, detail: "\(syncedCount)/\(saveIDs.count) synced")
             return syncedCount
         } catch {
             ELOG("Error syncing save states: \(error.localizedDescription)")
