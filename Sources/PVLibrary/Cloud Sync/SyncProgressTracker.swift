@@ -189,7 +189,7 @@ public final class SyncProgressTracker: ObservableObject, Sendable {
 
     // MARK: - Initialization
 
-    private init() {
+    init() {
         setupProgressThrottling()
     }
 

@@ -677,207 +677,204 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
                 return Disposables.create()
             }
 
-            Task {
+            let task = Task {
                 do {
-                    // Yield to active emulation for background sweeps only. User-initiated
-                    // downloads (save selector, push handler, queued download) must always
-                    // proceed — silently completing without fetching would mask a missing
-                    // file as success and the caller's "file exists" check fails moments later.
-                    if !isUserInitiated,
-                       await MainActor.run(body: { CloudSyncManager.shared.isPausedForEmulation }) {
-                        CloudSyncManager.syncLog.event(.skip, item: "save/download", status: .skipped, detail: "paused for emulation")
-                        observer(.completed)
-                        return
-                    }
-
-                    guard let game = saveState.game else {
-                        WLOG("saveState.game == nil, skipping.")
-                        return
-                    }
-                    // Find the record for this save state
-                    let filename = saveState.file?.fileName ?? "savestate_\(saveState.id)"
-                    let gameIdentifier = self.stableGameIdentifier(for: game)
-                    let recordID: CKRecord.ID
-                    if let cloudRecordName = saveState.cloudRecordID {
-                        recordID = CKRecord.ID(recordName: cloudRecordName)
-                    } else {
-                        recordID = CloudKitSchema.RecordIDGenerator.saveStateRecordID(gameID: gameIdentifier, filename: filename)
-                    }
-                    let privateDatabase = self.container.privateCloudDatabase
-
-                    do {
-                        let record = try await self.fetchSaveStateRecordWithProgress(recordID: recordID)
-
-                        guard let asset = record["fileData"] as? CKAsset,
-                              let fileURL = asset.fileURL else {
-                            throw NSError(domain: "com.provenance-emu.provenance", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save state file not found in CloudKit"])
-                        }
-
-                        // Get system directory
-                        guard let systemIdentifier = record[CloudKitSchema.SaveStateFields.systemIdentifier] as? String,
-                              let filename = record[CloudKitSchema.SaveStateFields.filename] as? String else {
-                            throw NSError(domain: "com.provenance-emu.provenance", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid save state record data"])
-                        }
-                        let systemDir = (systemIdentifier as NSString).components(separatedBy: "/").last ?? systemIdentifier
-
-                        // Create local file path
-                        let documentsURL = URL.documentsPath
-                        let directoryURL = documentsURL
-                            .appendingPathComponent("Saves")
-                            .appendingPathComponent(systemDir)
-                            .appendingPathComponent(gameIdentifier)
-                        let destinationURL = directoryURL.appendingPathComponent(filename)
-
-                        // Create directory if needed
-                        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-
-                        // Copy file from asset to local storage
-                        await CloudSyncSafetyNet.preserveLocalFile(at: destinationURL, replacedBy: fileURL)
-                        if FileManager.default.fileExists(atPath: destinationURL.path) {
-                            try await FileManager.default.removeItem(at: destinationURL)
-                        }
-
-                        try FileManager.default.copyItem(at: fileURL, to: destinationURL)
-                        await self.insertDownloadedFile(destinationURL)
-
-                        // Update save state's file reference and sync timestamps
-                        let cloudModDate = record.modificationDate ?? Date()
-                        try await self.withRealm { realm in
-                            try realm.write {
-                                guard let thawed = saveState.thaw() else {
-                                    ELOG("Thaw of SaveState failed")
-                                    return
-                                }
-                                let file = PVFile(withURL: destinationURL, relativeRoot: .platformDefault)
-                                thawed.file = file
-                                thawed.isDownloaded = true
-                                // Update lastUploadedDate to match cloud record's modification date
-                                // This prevents re-downloading on subsequent syncs
-                                thawed.lastUploadedDate = cloudModDate
-                            }
-                        }
-
-                        // Download artwork and metadata if available
-                        do {
-                            try await self.downloadSaveStateArtworkAsset(from: record, for: saveState, saveStateURL: destinationURL)
-                        } catch {
-                            CloudSyncManager.syncLog.event(.download, item: "save/artwork/\(saveState.id)", status: .failed, detail: error.localizedDescription)
-                            // Continue with other operations even if artwork download fails
-                        }
-
-                        do {
-                            try await self.downloadSaveStateMetadataJSON(from: record, saveStateURL: destinationURL)
-                        } catch {
-                            CloudSyncManager.syncLog.event(.download, item: "save/metadata/\(saveState.id)", status: .failed, detail: error.localizedDescription)
-                            // Continue with other operations even if metadata download fails
-                        }
-
-                        DLOG("Downloaded save state from CloudKit: \(filename)")
-                        observer(.completed)
-                    } catch {
-                        guard let game = saveState.game else {
-                            WLOG("SaveState.game == nil, skipping.")
-                            return
-                        }
-                        // If record not found by ID, try searching by game identifier and filename
-                        let systemPath = (game.systemIdentifier as NSString)
-                        let systemDir = systemPath.components(separatedBy: "/").last ?? systemPath as String
-                        let filename = saveState.file?.fileName ?? "savestate_\(saveState.id)"
-                        let identifierCandidates = Array(Set([gameIdentifier, game.id]))
-
-                        // Create query
-                        let predicate = NSPredicate(format: "%K == %@ AND %K == %@ AND %K IN %@ AND %K == %@",
-                                                    CloudKitSchema.SaveStateFields.directory,
-                                                    "Saves",
-                                                    CloudKitSchema.SaveStateFields.systemIdentifier,
-                                                    systemDir,
-                                                    CloudKitSchema.SaveStateFields.gameID,
-                                                    identifierCandidates,
-                                                    CloudKitSchema.SaveStateFields.filename,
-                                                    filename)
-                        let query = CKQuery(recordType: CloudKitSchema.RecordType.saveState.rawValue, predicate: predicate)
-
-                        // Execute query
-                        let (results, _) = try await privateDatabase.records(matching: query)
-                        let records = results.compactMap { _, result in
-                            try? result.get()
-                        }
-
-                        guard let record = records.first,
-                              let asset = record["fileData"] as? CKAsset,
-                              let fileURL = asset.fileURL else {
-                            throw NSError(domain: "com.provenance-emu.provenance", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save state file not found in CloudKit"])
-                        }
-
-                        // Create local file path
-                        let documentsURL = URL.documentsPath
-                        let directoryURL = documentsURL
-                            .appendingPathComponent("Saves")
-                            .appendingPathComponent(systemDir)
-                            .appendingPathComponent(gameIdentifier)
-                        let destinationURL = directoryURL.appendingPathComponent(filename)
-
-                        // Create directory if needed
-                        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-
-                        // Copy file from asset to local storage
-                        await CloudSyncSafetyNet.preserveLocalFile(at: destinationURL, replacedBy: fileURL)
-                        if FileManager.default.fileExists(atPath: destinationURL.path) {
-                            try await FileManager.default.removeItem(at: destinationURL)
-                        }
-
-                        try FileManager.default.copyItem(at: fileURL, to: destinationURL)
-                        await self.insertDownloadedFile(destinationURL)
-
-                        // Update save state's file reference and sync timestamps
-                        let cloudModDate = record.modificationDate ?? Date()
-                        try await self.withRealm { realm in
-                            try realm.write {
-                                guard let thawed = saveState.thaw() else {
-                                    ELOG("Save state thaw failed")
-                                    return
-                                }
-                                let file = PVFile(withURL: destinationURL, relativeRoot: .platformDefault)
-                                thawed.file = file
-                                thawed.isDownloaded = true
-                                // Update lastUploadedDate to match cloud record's modification date
-                                // This prevents re-downloading on subsequent syncs
-                                thawed.lastUploadedDate = cloudModDate
-                            }
-                        }
-
-                        DLOG("Downloaded save state from CloudKit: \(filename)")
-                        observer(.completed)
-                    }
-                } catch let error as CKError {
-                    let item = "save/\(saveState.file?.fileName ?? saveState.id)"
-                    let syncLog = CloudSyncManager.syncLog
-                    CloudSyncManager.syncLog.event(.download, item: item, status: .failed, detail: "CKError \(error.code.rawValue): \(error.localizedDescription)")
-
-                    switch error.code {
-                    case .unknownItem:
-                        CloudSyncManager.syncLog.event(.download, item: item, status: .notFound, detail: "may have been deleted")
-                    case .networkFailure, .networkUnavailable:
-                        CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "network error")
-                    case .requestRateLimited:
-                        CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "rate limited")
-                    default:
-                        if error.isRecoverableCloudKitError {
-                            CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "recoverable error")
-                        }
-                    }
-
-                    await self.errorHandler.handle(error: error)
-                    observer(.error(error))
+                    try await self.performSaveDownload(for: saveState, isUserInitiated: isUserInitiated)
+                    observer(.completed)
                 } catch {
-                    CloudSyncManager.syncLog.event(.download, item: "save/\(saveState.file?.fileName ?? saveState.id)", status: .failed, detail: error.localizedDescription)
-                    await self.errorHandler.handle(error: error)
                     observer(.error(error))
                 }
             }
-
-            return Disposables.create()
+            return Disposables.create { task.cancel() }
         }
+    }
+
+    /// Run in the caller's task so a queued download can cancel and await the actual writer.
+    func performSaveDownload(for saveState: PVSaveState, isUserInitiated: Bool) async throws {
+        do {
+            try Task.checkCancellation()
+            // Yield to active emulation for background sweeps only. User-initiated
+            // downloads (save selector, push handler, queued download) must always
+            // proceed — silently completing without fetching would mask a missing
+            // file as success and the caller's "file exists" check fails moments later.
+            if !isUserInitiated,
+               await MainActor.run(body: { CloudSyncManager.shared.isPausedForEmulation }) {
+                CloudSyncManager.syncLog.event(.skip, item: "save/download", status: .skipped, detail: "paused for emulation")
+
+                return
+            }
+
+            guard let game = saveState.game else {
+                WLOG("saveState.game == nil, skipping.")
+                throw CloudSyncError.missingDependency
+            }
+            // Find the record for this save state
+            let filename = saveState.file?.fileName ?? "savestate_\(saveState.id)"
+            let gameIdentifier = self.stableGameIdentifier(for: game)
+            let recordID: CKRecord.ID
+            if let cloudRecordName = saveState.cloudRecordID {
+                recordID = CKRecord.ID(recordName: cloudRecordName)
+            } else {
+                recordID = CloudKitSchema.RecordIDGenerator.saveStateRecordID(gameID: gameIdentifier, filename: filename)
+            }
+
+            do {
+                let record = try await self.fetchSaveStateRecordWithProgress(recordID: recordID)
+
+                guard let asset = record["fileData"] as? CKAsset,
+                      let fileURL = asset.fileURL else {
+                    throw NSError(domain: "com.provenance-emu.provenance", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save state file not found in CloudKit"])
+                }
+
+                // Get system directory
+                guard let systemIdentifier = record[CloudKitSchema.SaveStateFields.systemIdentifier] as? String,
+                      let filename = record[CloudKitSchema.SaveStateFields.filename] as? String else {
+                    throw NSError(domain: "com.provenance-emu.provenance", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid save state record data"])
+                }
+                let systemDir = (systemIdentifier as NSString).components(separatedBy: "/").last ?? systemIdentifier
+
+                // Create local file path
+                let destinationURL = try await installSave(
+                    saveState, from: fileURL, record: record, systemDir: systemDir,
+                    gameIdentifier: gameIdentifier, filename: filename
+                )
+
+                // Download artwork and metadata if available
+                do {
+                    try await self.downloadSaveStateArtworkAsset(from: record, for: saveState, saveStateURL: destinationURL)
+                } catch {
+                    CloudSyncManager.syncLog.event(.download, item: "save/artwork/\(saveState.id)", status: .failed, detail: error.localizedDescription)
+                    // Continue with other operations even if artwork download fails
+                }
+
+                do {
+                    try await self.downloadSaveStateMetadataJSON(from: record, saveStateURL: destinationURL)
+                } catch {
+                    CloudSyncManager.syncLog.event(.download, item: "save/metadata/\(saveState.id)", status: .failed, detail: error.localizedDescription)
+                    // Continue with other operations even if metadata download fails
+                }
+
+                DLOG("Downloaded save state from CloudKit: \(filename)")
+
+            } catch {
+                try Task.checkCancellation()
+                guard let game = saveState.game else {
+                    WLOG("SaveState.game == nil, skipping.")
+                    throw CloudSyncError.missingDependency
+                }
+                try await downloadFallback(saveState, game: game, gameIdentifier: gameIdentifier)
+            }
+        } catch where Task.isCancelled {
+            throw CancellationError()
+        } catch let error as CKError {
+            let item = "save/\(saveState.file?.fileName ?? saveState.id)"
+            CloudSyncManager.syncLog.event(.download, item: item, status: .failed, detail: "CKError \(error.code.rawValue): \(error.localizedDescription)")
+
+            switch error.code {
+            case .unknownItem:
+                CloudSyncManager.syncLog.event(.download, item: item, status: .notFound, detail: "may have been deleted")
+            case .networkFailure, .networkUnavailable:
+                CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "network error")
+            case .requestRateLimited:
+                CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "rate limited")
+            default:
+                if error.isRecoverableCloudKitError {
+                    CloudSyncManager.syncLog.event(.retry, item: item, status: .pending, detail: "recoverable error")
+                }
+            }
+
+            await self.errorHandler.handle(error: error)
+            throw error
+        } catch {
+            CloudSyncManager.syncLog.event(.download, item: "save/\(saveState.file?.fileName ?? saveState.id)", status: .failed, detail: error.localizedDescription)
+            await self.errorHandler.handle(error: error)
+            throw error
+        }
+    }
+
+    private func downloadFallback(_ saveState: PVSaveState, game: PVGame, gameIdentifier: String) async throws {
+        // If record not found by ID, try searching by game identifier and filename
+        let systemPath = (game.systemIdentifier as NSString)
+        let systemDir = systemPath.components(separatedBy: "/").last ?? systemPath as String
+        let filename = saveState.file?.fileName ?? "savestate_\(saveState.id)"
+        let identifierCandidates = Array(Set([gameIdentifier, game.id]))
+
+        // Create query
+        let predicate = NSPredicate(format: "%K == %@ AND %K == %@ AND %K IN %@ AND %K == %@",
+                                    CloudKitSchema.SaveStateFields.directory,
+                                    "Saves",
+                                    CloudKitSchema.SaveStateFields.systemIdentifier,
+                                    systemDir,
+                                    CloudKitSchema.SaveStateFields.gameID,
+                                    identifierCandidates,
+                                    CloudKitSchema.SaveStateFields.filename,
+                                    filename)
+        let query = CKQuery(recordType: CloudKitSchema.RecordType.saveState.rawValue, predicate: predicate)
+
+        // Execute query
+        let (results, _) = try await container.privateCloudDatabase.records(matching: query)
+        let records = results.compactMap { _, result in
+            try? result.get()
+        }
+
+        guard let record = records.first,
+              let asset = record["fileData"] as? CKAsset,
+              let fileURL = asset.fileURL else {
+            throw NSError(domain: "com.provenance-emu.provenance", code: 2, userInfo: [NSLocalizedDescriptionKey: "Save state file not found in CloudKit"])
+        }
+
+        // Create local file path
+        _ = try await installSave(
+            saveState, from: fileURL, record: record, systemDir: systemDir,
+            gameIdentifier: gameIdentifier, filename: filename
+        )
+
+        DLOG("Downloaded save state from CloudKit: \(filename)")
+
+    }
+
+    private func installSave(
+        _ saveState: PVSaveState, from fileURL: URL, record: CKRecord, systemDir: String,
+        gameIdentifier: String, filename: String
+    ) async throws -> URL {
+        let documentsURL = URL.documentsPath
+        let directoryURL = documentsURL
+            .appendingPathComponent("Saves")
+            .appendingPathComponent(systemDir)
+            .appendingPathComponent(gameIdentifier)
+        let destinationURL = directoryURL.appendingPathComponent(filename)
+
+        // Create directory if needed
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+
+        // Copy file from asset to local storage
+        try Task.checkCancellation()
+        await CloudSyncSafetyNet.preserveLocalFile(at: destinationURL, replacedBy: fileURL)
+        try Task.checkCancellation()
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try await FileManager.default.removeItem(at: destinationURL)
+        }
+
+        try FileManager.default.copyItem(at: fileURL, to: destinationURL)
+        await self.insertDownloadedFile(destinationURL)
+
+        // Update save state's file reference and sync timestamps
+        let cloudModDate = record.modificationDate ?? Date()
+        try await self.withRealm { realm in
+            try realm.write {
+                guard let thawed = saveState.thaw() else {
+                    ELOG("Thaw of SaveState failed")
+                    return
+                }
+                let file = PVFile(withURL: destinationURL, relativeRoot: .platformDefault)
+                thawed.file = file
+                thawed.isDownloaded = true
+                // Update lastUploadedDate to match cloud record's modification date
+                // This prevents re-downloading on subsequent syncs
+                thawed.lastUploadedDate = cloudModDate
+            }
+        }
+        return destinationURL
     }
 
     /// Read-only fallback databases tried when the primary returns no record.
@@ -893,50 +890,55 @@ public class CloudKitSaveStatesSyncer: CloudKitSyncer, SaveStatesSyncing { // sw
 
         /// Fetch from a specific database, returning nil for "not found" errors.
         func fetchFrom(_ db: CKDatabase) async throws -> CKRecord? {
-            try await withCheckedThrowingContinuation { continuation in
-                let op = CKFetchRecordsOperation(recordIDs: [recordID])
-                op.qualityOfService = .userInitiated
+            try Task.checkCancellation()
+            let operation = CKFetchRecordsOperation(recordIDs: [recordID])
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    operation.qualityOfService = .userInitiated
 
-                op.perRecordProgressBlock = { _, progress in
-                    Task { @MainActor in
-                        guard let active = SyncProgressTracker.shared.activeDownloads.first(where: { $0.kind == kind }) else { return }
-                        let bytes = Int64(Double(active.fileSize) * progress)
-                        SyncProgressTracker.shared.updateDownloadProgress(kind: kind, bytesDownloaded: bytes)
-                    }
-                }
-
-                var fetched: CKRecord?
-                op.perRecordResultBlock = { _, result in
-                    if case let .success(record) = result {
-                        fetched = record
-                    }
-                }
-
-                op.fetchRecordsResultBlock = { result in
-                    switch result {
-                    case .success:
-                        continuation.resume(returning: fetched)
-                    case .failure(let error):
-                        if let ckError = error as? CKError {
-                            if ckError.code == .unknownItem {
-                                continuation.resume(returning: nil)
-                            } else if ckError.code == .partialFailure,
-                                      let partialErrors = ckError.partialErrorsByItemID,
-                                      partialErrors.count == 1,
-                                      let (_, partialError) = partialErrors.first,
-                                      let partialCKError = partialError as? CKError,
-                                      partialCKError.code == .unknownItem {
-                                continuation.resume(returning: nil)
-                            } else {
-                                continuation.resume(throwing: CloudSyncError.cloudKitError(ckError))
-                            }
-                        } else {
-                            continuation.resume(throwing: CloudSyncError.cloudKitError(error))
+                    operation.perRecordProgressBlock = { _, progress in
+                        Task { @MainActor in
+                            guard let active = SyncProgressTracker.shared.activeDownloads.first(where: { $0.kind == kind }) else { return }
+                            let bytes = Int64(Double(active.fileSize) * progress)
+                            SyncProgressTracker.shared.updateDownloadProgress(kind: kind, bytesDownloaded: bytes)
                         }
                     }
-                }
 
-                db.add(op)
+                    var fetched: CKRecord?
+                    operation.perRecordResultBlock = { _, result in
+                        if case let .success(record) = result {
+                            fetched = record
+                        }
+                    }
+
+                    operation.fetchRecordsResultBlock = { result in
+                        switch result {
+                        case .success:
+                            continuation.resume(returning: fetched)
+                        case .failure(let error):
+                            if let ckError = error as? CKError {
+                                if ckError.code == .unknownItem {
+                                    continuation.resume(returning: nil)
+                                } else if ckError.code == .partialFailure,
+                                          let partialErrors = ckError.partialErrorsByItemID,
+                                          partialErrors.count == 1,
+                                          let (_, partialError) = partialErrors.first,
+                                          let partialCKError = partialError as? CKError,
+                                          partialCKError.code == .unknownItem {
+                                    continuation.resume(returning: nil)
+                                } else {
+                                    continuation.resume(throwing: CloudSyncError.cloudKitError(ckError))
+                                }
+                            } else {
+                                continuation.resume(throwing: CloudSyncError.cloudKitError(error))
+                            }
+                        }
+                    }
+
+                    db.add(operation)
+                }
+            } onCancel: {
+                operation.cancel()
             }
         }
 
