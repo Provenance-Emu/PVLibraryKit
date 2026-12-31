@@ -146,13 +146,9 @@ public extension RomDatabase {
         cache[altName(file, systemIdentifier: game.systemIdentifier)]=game.detached()
         return cache
     }
-    static func addGamesCache(_ game:PVGame) {
-        Task {
-            if await RomDatabase.gamesCache == nil {
-                await self.reloadCache()
-            }
-            _gamesCache = await addGameCache(game, cache: RomDatabase.gamesCache ?? [:])
-        }
+    static func addGamesCache(_ game: PVGame) {
+        // The gamesCache getter populates an empty cache before returning.
+        _gamesCache = addGameCache(game, cache: gamesCache)
     }
 
     /// Synchronously adds a game to the cache (useful when moving games between systems)

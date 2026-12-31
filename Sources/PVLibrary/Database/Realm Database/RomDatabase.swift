@@ -1071,23 +1071,19 @@ public extension RomDatabase {
         }
     }
 
+    @MainActor
     @objc
     func addAsync(_ object: Object, update: Bool = false) async throws {
         ILOG("Adding object to database")
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.main.async {
-                do {
-                    let realm = self.realm
-                    try realm.write {
-                        realm.add(object, update: update ? .all : .error)
-                    }
-                    ILOG("Object added successfully")
-                    continuation.resume()
-                } catch {
-                    ELOG("Error adding object to database: \(error.localizedDescription)")
-                    continuation.resume(throwing: error)
-                }
+        do {
+            let database = realm
+            try database.write {
+                database.add(object, update: update ? .all : .error)
             }
+            ILOG("Object added successfully")
+        } catch {
+            ELOG("Error adding object to database: \(error.localizedDescription)")
+            throw error
         }
     }
 

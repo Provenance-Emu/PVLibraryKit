@@ -161,20 +161,17 @@ public actor RealmToSwiftDataMigration {
 
     // MARK: - Private implementation
 
+    private func frozenSource() throws -> Realm {
+        try Realm(configuration: realmConfiguration ?? .defaultConfiguration).freeze()
+    }
+
     private func runMigration(
         progressHandler: (@Sendable (MigrationProgress) -> Void)?
     ) async throws {
-        let config = realmConfiguration
-        /// Frozen Realm is thread-safe and read-only — safe to use across actor boundaries
+        // Freeze the source before the first suspension, on the migration actor itself.
         let realm: Realm
         do {
-            realm = try await MainActor.run {
-                if let config {
-                    return try Realm(configuration: config).freeze()
-                } else {
-                    return try Realm().freeze()
-                }
-            }
+            realm = try frozenSource()
         } catch {
             throw RealmToSwiftDataMigrationError.realmUnavailable(underlying: error)
         }
