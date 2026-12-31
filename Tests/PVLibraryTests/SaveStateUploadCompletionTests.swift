@@ -136,4 +136,25 @@ struct SaveStateUploadCompletionTests {
         #expect(await iterator.next() == "cancelled")
         #expect(try Data(contentsOf: file) == Data([1]))
     }
+
+    @Test
+    func interruptedCleanupRecoversOfflineAndNeverOverwritesANewSlot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let save = directory.appendingPathComponent("slot.svs")
+        let pending = SaveStateUpload.pendingFile(for: save)
+        try Data([1]).write(to: pending)
+        SaveStateUpload.recoverInterruptedCleanup(in: directory)
+        #expect(try Data(contentsOf: save) == Data([1]))
+        try Data([2]).write(to: pending)
+        SaveStateUpload.recoverInterruptedCleanup(in: directory)
+        #expect(try Data(contentsOf: save) == Data([1]))
+        let retained = pending.deletingPathExtension().appendingPathExtension("pv-upload-retained")
+        #expect(try Data(contentsOf: retained) == Data([2]))
+        try await SaveStateUpload.perform(.empty(), localFile: save, deleteAfterUpload: { true })
+        SaveStateUpload.recoverInterruptedCleanup(in: directory)
+        #expect(!FileManager.default.fileExists(atPath: save.path))
+        #expect(try Data(contentsOf: retained) == Data([2]))
+    }
 }

@@ -120,6 +120,7 @@ public extension RomDatabase {
     }
 
     func recoverSaveStates(forPath path: URL) {
+        SaveStateUpload.recoverInterruptedCleanup(in: path)
         let fileManager = FileManager.default
 
         // Get all .svs.json files in the directory
@@ -276,6 +277,7 @@ public extension RomDatabase {
 
         let saveStatePath: URL = PVEmulatorConfiguration.saveStatePath(forGame: game)
 
+        SaveStateUpload.recoverInterruptedCleanup(in: saveStatePath)
         do {
             let fileManager = FileManager.default
             let directoryContents = try fileManager.contentsOfDirectory(
